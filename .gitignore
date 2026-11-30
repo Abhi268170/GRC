@@ -22,7 +22,6 @@ __pycache__/
 
 # tool output and caches
 graphify-out/
-.serena/logs/
 .claude/settings.local.json
 *.tsbuildinfo
 .coverage
