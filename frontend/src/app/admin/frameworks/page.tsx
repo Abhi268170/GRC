@@ -5,6 +5,7 @@ import { BookOpen, ChevronRight, FileUp, Loader2, MoreHorizontal, Plus, Trash2, 
 import Link from "next/link";
 import { useRef, useState } from "react";
 
+import { ConfirmWord, confirmed } from "@/components/app/confirm-word";
 import { Field } from "@/components/app/field";
 import { EmptyState, ListSkeleton, PageHeader } from "@/components/app/page";
 import { VersionBadge } from "@/components/app/status";
@@ -101,6 +102,7 @@ export default function FrameworksPage() {
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState<Framework | null>(null);
   const [deleting, setDeleting] = useState<Framework | null>(null);
+  const [word, setWord] = useState("");
   const remove = useAction((f: Framework) => api(`/frameworks/${f.id}`, { method: "DELETE" }), {
     invalidate: [["frameworks"]], success: "Framework deleted", onSuccess: () => setDeleting(null),
   });
@@ -173,7 +175,7 @@ export default function FrameworksPage() {
       )}
       <NewFrameworkDialog open={adding} onClose={() => setAdding(false)} />
       <UploadDialog key={uploading?.id ?? "none"} framework={uploading} onClose={() => setUploading(null)} />
-      <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
+      <AlertDialog open={!!deleting} onOpenChange={(o) => { if (!o) { setDeleting(null); setWord(""); } }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {deleting?.name}?</AlertDialogTitle>
@@ -181,9 +183,10 @@ export default function FrameworksPage() {
               All {deleting?.versions.length} version{deleting?.versions.length !== 1 && "s"}, their clauses and uploaded documents will be removed. This can&apos;t be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <ConfirmWord value={word} onChange={setWord} />
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={remove.isPending} onClick={(e) => { e.preventDefault(); if (deleting) remove.mutate(deleting); }}>Delete framework</AlertDialogAction>
+            <AlertDialogAction variant="destructive" disabled={remove.isPending || !confirmed(word)} onClick={(e) => { e.preventDefault(); if (deleting) remove.mutate(deleting); }}>Delete framework</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

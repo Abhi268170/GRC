@@ -5,6 +5,7 @@ import { ChevronRight, Loader2, RefreshCw, Search, Trash2, TriangleAlert } from 
 import { useParams, useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
+import { ConfirmWord, confirmed } from "@/components/app/confirm-word";
 import { ListSkeleton, PageHeader } from "@/components/app/page";
 import { VersionBadge } from "@/components/app/status";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -30,6 +31,7 @@ export default function FrameworkVersionPage() {
     refetchInterval: (q) => (["pending", "processing"].includes(q.state.data?.version.parse_status ?? "") ? 3000 : false),
   });
   const [query, setQuery] = useState("");
+  const [word, setWord] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const invalidate = [["framework-version", versionId], ["frameworks"]];
@@ -99,7 +101,7 @@ export default function FrameworkVersionPage() {
             <Button onClick={() => publish.mutate(undefined)} disabled={parsing || clauses.length === 0 || publish.isPending}>Publish</Button>
           </>
         ) : (
-          <AlertDialog>
+          <AlertDialog onOpenChange={() => setWord("")}>
             <AlertDialogTrigger asChild>
               <Button variant="ghost" disabled={version.mapped_requirements > 0}
                 title={version.mapped_requirements > 0 ? `${version.mapped_requirements} requirements map to this version's clauses, so it can't be deleted` : undefined}>
@@ -111,7 +113,8 @@ export default function FrameworkVersionPage() {
                 <AlertDialogTitle>Delete {framework.name} {version.version_label}?</AlertDialogTitle>
                 <AlertDialogDescription>Its clauses and uploaded document will be removed. No requirement maps to it. This can&apos;t be undone.</AlertDialogDescription>
               </AlertDialogHeader>
-              <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" onClick={() => discard.mutate(undefined)}>Delete version</AlertDialogAction></AlertDialogFooter>
+              <ConfirmWord value={word} onChange={setWord} />
+              <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={!confirmed(word) || discard.isPending} onClick={() => discard.mutate(undefined)}>Delete version</AlertDialogAction></AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
         )}
