@@ -168,7 +168,7 @@ async def preview_import(db: ControlDB, user: SuperAdmin, file: UploadFile = Fil
 async def list_imports(db: ControlDB, _: SuperAdmin) -> list[ImportListItem]:
     rows = (await db.execute(
         select(ControlImport, AppUser.full_name).join(AppUser, AppUser.id == ControlImport.created_by)
-        .order_by(ControlImport.created_at.desc()).limit(50)
+        .order_by(ControlImport.created_at.desc()).limit(15)
     )).all()
     return [ImportListItem(id=i.id, filename=i.filename, status="expired" if _expired(i) else i.status,
                            created_at=i.created_at, created_by=name, applied_at=i.applied_at, summary=i.summary)
