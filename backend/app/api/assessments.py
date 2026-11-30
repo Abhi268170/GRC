@@ -547,6 +547,22 @@ async def write_question_help(question_id: uuid.UUID, db: ControlDB, user: Super
     return await get_version(q.assessment_version_id, db, user)
 
 
+@router.post("/questions/{question_id}/regenerate", response_model=VersionDetail)
+async def regenerate_question(question_id: uuid.UUID, db: ControlDB, user: SuperAdmin) -> VersionDetail:
+    """Have the AI rewrite this one question (text and help) for the requirements linked to it.
+    The links and every other question stay as they are."""
+    q = await _question_in_draft(db, question_id)
+    try:
+        written = await question_gen.regenerate_question(db, q)
+    except ai.AIError as e:
+        await db.rollback()
+        raise HTTPException(502, f"Couldn't regenerate the question: {e}") from e
+    if not written:
+        raise HTTPException(409, "Link at least one requirement to the question first")
+    await db.commit()
+    return await get_version(q.assessment_version_id, db, user)
+
+
 @router.put("/questions/{question_id}/requirements", response_model=VersionDetail)
 async def edit_question_tags(question_id: uuid.UUID, body: TagsEdit, db: ControlDB, user: SuperAdmin) -> VersionDetail:
     q = await _question_in_draft(db, question_id)

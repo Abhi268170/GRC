@@ -35,6 +35,9 @@ class ParsedFramework(BaseModel):
 class GenerateQuestionIn(BaseModel):
     domain: DomainScope
     existing_question: str | None = None  # set to keep a question as written and only write what goes with it
+    # Set when the requirements given are only part of the domain (other questions cover the rest):
+    # the question then asks about these requirements only, not the whole domain.
+    part_of_domain: bool = False
 
 
 class DomainQuestion(BaseModel):

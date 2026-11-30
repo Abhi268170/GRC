@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, CheckCircle2, CircleAlert, GitBranchPlus, Loader2, MoreHorizontal, Pencil, Plus, Settings2, Tags, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, CircleAlert, GitBranchPlus, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Settings2, Tags, Trash2, TriangleAlert } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
@@ -227,6 +227,8 @@ export default function BuilderPage() {
   const [tagging, setTagging] = useState<BuilderQuestion | null>(null);
   const [editingDetails, setEditingDetails] = useState(false);
   const [editingControls, setEditingControls] = useState(false);
+  const [confirmRegenerateAll, setConfirmRegenerateAll] = useState(false);
+  const [confirmRegenerate, setConfirmRegenerate] = useState<BuilderQuestion | null>(null);
 
   const invalidate = [["assessment-version", versionId], ["assessments"]];
   const setData = (d: AssessmentVersionDetail) => detail.refetch().then(() => d);
@@ -243,6 +245,8 @@ export default function BuilderPage() {
   const saveTags = useAction((ids: string[]) => api(`/assessments/questions/${tagging!.id}/requirements`, { method: "PUT", body: { requirement_version_ids: ids } }), {
     invalidate, onSuccess: () => setTagging(null),
   });
+  const regenerate = useAction((id: string) => api<AssessmentVersionDetail>(`/assessments/questions/${id}/regenerate`, { method: "POST" }), {
+    invalidate, success: "Question regenerated", onSuccess: () => setConfirmRegenerate(null) });
   const deleteQuestion = useAction((id: string) => api(`/assessments/questions/${id}`, { method: "DELETE" }), { invalidate, success: "Question removed" });
   const reorder = useAction((body: { domain_ids: string[]; questions: Record<string, string[]> }) =>
     api<AssessmentVersionDetail>(`/assessments/versions/${versionId}/order`, { method: "PUT", body }).then(setData), { invalidate });
@@ -271,6 +275,12 @@ export default function BuilderPage() {
   const complete = d.coverage.total > 0 && d.coverage.uncovered.length === 0;
   const questionCount = d.domains.reduce((n, x) => n + x.questions.length, 0);
   const canEdit = isDraft && !generating;
+  const questions = d.domains.flatMap((x) => x.questions);
+  const aiCount = questions.filter((q) => q.origin !== "manual").length;
+  const editedCount = questions.filter((q) => q.origin === "ai_generated_edited").length;
+  const manualCount = questions.length - aiCount;
+  // Regenerating replaces wording an admin wrote: ask first for hand-written and edited questions.
+  const regenerateQuestion = (q: BuilderQuestion) => (q.origin === "ai_generated" ? regenerate.mutate(q.id) : setConfirmRegenerate(q));
 
   const orderBody = (domains: BuilderDomain[]) => ({
     domain_ids: domains.map((x) => x.id),
@@ -307,7 +317,7 @@ export default function BuilderPage() {
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => setEditingDetails(true)}><Pencil /> Edit details</DropdownMenuItem>
                 <DropdownMenuItem disabled={!canEdit} onClick={() => setEditingControls(true)}><Settings2 /> Change controls</DropdownMenuItem>
-                <DropdownMenuItem disabled={!canEdit} onClick={() => generate.mutate("all")}>Regenerate all questions</DropdownMenuItem>
+                <DropdownMenuItem disabled={!canEdit} onClick={() => setConfirmRegenerateAll(true)}>Regenerate all questions</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -395,7 +405,10 @@ export default function BuilderPage() {
                     <li key={q.id} className="group flex gap-4 border-b px-5 py-4 last:border-0">
                       <span className="w-5 shrink-0 pt-0.5 text-right text-xs text-muted-foreground">{qi + 1}</span>
                       <div className="min-w-0 flex-1 space-y-2">
-                        <p className="text-sm leading-relaxed">{q.text}</p>
+                        <p className="text-sm leading-relaxed">
+                          {regenerate.isPending && regenerate.variables === q.id && <Loader2 className="mr-1.5 inline size-3.5 animate-spin text-muted-foreground" />}
+                          {q.text}
+                        </p>
                         {q.help ? (
                           <dl className="grid gap-x-3 gap-y-1 text-xs text-muted-foreground sm:grid-cols-[8.5rem_1fr]">
                             {([["What this is about", q.help.what], ["Why it matters", q.help.why], ["How to answer", q.help.how],
@@ -428,6 +441,10 @@ export default function BuilderPage() {
                             <DropdownMenuContent align="end">
                               <DropdownMenuItem onClick={() => setQuestionDialog({ mode: "edit", question: q })}><Pencil /> Edit</DropdownMenuItem>
                               <DropdownMenuItem onClick={() => setTagging(q)}><Tags /> Adjust requirements</DropdownMenuItem>
+                              <DropdownMenuItem disabled={q.requirement_ids.length === 0 || regenerate.isPending} onClick={() => regenerateQuestion(q)}>
+                                <RefreshCw /> Regenerate
+                                {q.requirement_ids.length === 0 && <span className="ml-auto pl-3 text-xs text-muted-foreground">link requirements first</span>}
+                              </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem variant="destructive" onClick={() => deleteQuestion.mutate(q.id)}><Trash2 /> Delete</DropdownMenuItem>
                             </DropdownMenuContent>
@@ -514,6 +531,43 @@ export default function BuilderPage() {
       )}
       {editingDetails && <DetailsEditor open detail={d} onClose={() => setEditingDetails(false)} />}
       {editingControls && <ControlsEditor open detail={d} onClose={() => setEditingControls(false)} />}
+      <AlertDialog open={confirmRegenerateAll} onOpenChange={setConfirmRegenerateAll}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Regenerate all questions?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>
+                  {aiCount === 0 ? "The AI will write a question for each domain." : `${aiCount} AI-written question${aiCount === 1 ? "" : "s"} will be replaced.`}
+                  {editedCount > 0 && <> <span className="font-medium text-foreground">{editedCount} of them {editedCount === 1 ? "was" : "were"} edited by hand, and those edits will be lost.</span></>}
+                </p>
+                {manualCount > 0 && <p>{manualCount} hand-written question{manualCount === 1 ? " is" : "s are"} kept, with {manualCount === 1 ? "its" : "their"} requirements.</p>}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => generate.mutate("all")}>Regenerate</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={!!confirmRegenerate} onOpenChange={(o) => !o && setConfirmRegenerate(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Regenerate this question?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The AI rewrites the question and its help for the requirements linked to it, replacing the wording
+              {confirmRegenerate?.origin === "manual" ? " written by hand" : " edited by hand"}. The linked requirements stay.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={regenerate.isPending} onClick={(e) => { e.preventDefault(); if (confirmRegenerate) regenerate.mutate(confirmRegenerate.id); }}>
+              {regenerate.isPending && <Loader2 className="animate-spin" />} Regenerate
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

@@ -8,7 +8,7 @@ data, sends it, and saves the results."""
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import ai_contracts as contracts
 from sqlalchemy import delete, select
@@ -180,9 +180,11 @@ async def covered_requirement_ids(db: AsyncSession, version_id: uuid.UUID) -> se
     )).scalars())
 
 
-async def _generate_for(scope: DomainScope, existing_question: str | None = None) -> contracts.DomainQuestion:
+async def _generate_for(scope: DomainScope, existing_question: str | None = None,
+                        part_of_domain: bool = False) -> contracts.DomainQuestion:
     return await ai.call("/questions/generate",
-                         contracts.GenerateQuestionIn(domain=scope.contract(), existing_question=existing_question),
+                         contracts.GenerateQuestionIn(domain=scope.contract(), existing_question=existing_question,
+                                                      part_of_domain=part_of_domain),
                          contracts.DomainQuestion, ai.UsageTag("question_generation"))
 
 
@@ -227,29 +229,48 @@ async def write_records(db: AsyncSession, version: AssessmentVersion) -> None:
     await db.flush()
 
 
-async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -> dict:
-    """One question per domain, covering every requirement in that domain.
+async def _manual_coverage(db: AsyncSession, version_id: uuid.UUID) -> set[uuid.UUID]:
+    """Requirements covered by questions an admin wrote by hand."""
+    return set((await db.execute(
+        select(QuestionRequirement.requirement_version_id)
+        .join(Question, Question.id == QuestionRequirement.question_id)
+        .where(Question.assessment_version_id == version_id, Question.origin == "manual")
+    )).scalars())
 
-    mode='all' rewrites every domain's question. mode='uncovered' rewrites only domains with
-    uncovered requirements (for example after controls were added): that domain's first question
-    is rewritten in place to cover everything, and other questions in the domain are kept."""
+
+def _narrowed(scope: DomainScope, keep: set[uuid.UUID]) -> DomainScope:
+    return replace(scope, requirements=[r for r in scope.requirements if r.id in keep])
+
+
+async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -> dict:
+    """One AI question per domain, covering the domain's requirements that no hand-written question covers.
+
+    Hand-written questions (origin 'manual') and the requirements chosen for them are never changed.
+    mode='all' replaces every AI-written question (also ones an admin edited). mode='uncovered' only
+    touches domains with uncovered requirements (for example after controls were added): that domain's
+    first AI-written question is rewritten in place, or a new one is added; other questions are kept."""
     version = await db.get(AssessmentVersion, version_id)
     if version is None or version.status != "draft":
         raise ai.AIError("Only draft assessment versions can be generated")
     scopes = await load_scopes(db, version_id)
+    by_hand = await _manual_coverage(db, version_id)
 
     if mode == "all":
-        await db.execute(delete(Question).where(Question.assessment_version_id == version_id))
+        await db.execute(delete(Question).where(Question.assessment_version_id == version_id, Question.origin != "manual"))
         await db.flush()
         work = scopes
     else:
         covered = await covered_requirement_ids(db, version_id)
         work = [s for s in scopes if any(r.id not in covered for r in s.requirements)]
+    whole = {s.avd_id: len(s.requirements) for s in work}
+    work = [_narrowed(s, {r.id for r in s.requirements} - by_hand) for s in work]
+    work = [s for s in work if s.requirements]
 
-    results = await asyncio.gather(*(_generate_for(s) for s in work))
+    results = await asyncio.gather(*(_generate_for(s, part_of_domain=len(s.requirements) < whole[s.avd_id]) for s in work))
 
     for scope, q in zip(work, results, strict=True):
-        existing = (await db.execute(select(Question).where(Question.assessment_version_domain_id == scope.avd_id)
+        existing = (await db.execute(select(Question).where(Question.assessment_version_domain_id == scope.avd_id,
+                                                            Question.origin != "manual")
                                      .order_by(Question.sort_order).limit(1))).scalar_one_or_none()
         row = existing or Question(assessment_version_id=version_id, assessment_version_domain_id=scope.avd_id, sort_order=0)
         row.text, row.help_text, row.help, row.origin = q.text.strip(), None, card_help(q), "ai_generated"
@@ -257,7 +278,7 @@ async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -
             db.add(row)
         await db.flush()
         await db.execute(delete(QuestionRequirement).where(QuestionRequirement.question_id == row.id))
-        for r in scope.requirements:  # the domain question covers the whole domain by construction
+        for r in scope.requirements:  # the domain question covers what the hand-written ones leave
             db.add(QuestionRequirement(question_id=row.id, requirement_version_id=r.id, source="ai"))
     await db.flush()
     if mode == "all" or not version.records:
@@ -266,6 +287,22 @@ async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -
         except ai.AIError as e:  # the questions matter more; the records can be written again from the builder
             log.warning("records for %s not written: %s", version_id, e)
     return {"domains_written": len(work)}
+
+
+async def regenerate_question(db: AsyncSession, question: Question) -> bool:
+    """Rewrite one question's text and help for the requirements linked to it; the links stay.
+
+    False when the question has no linked requirements in its domain (nothing to write from)."""
+    linked = set((await db.execute(select(QuestionRequirement.requirement_version_id)
+                                   .where(QuestionRequirement.question_id == question.id))).scalars())
+    domain = next((s for s in await load_scopes(db, question.assessment_version_id)
+                   if s.avd_id == question.assessment_version_domain_id), None)
+    if domain is None or not (scope := _narrowed(domain, linked)).requirements:
+        return False
+    q = await _generate_for(scope, part_of_domain=len(scope.requirements) < len(domain.requirements))
+    question.text, question.help_text, question.help = q.text.strip(), None, card_help(q)
+    await db.flush()
+    return True
 
 
 async def tag_question(db: AsyncSession, question: Question) -> list[uuid.UUID]:

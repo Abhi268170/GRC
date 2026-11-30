@@ -92,12 +92,20 @@ def _domain_brief(domain: DomainScope) -> str:
     return "\n".join(lines)
 
 
-async def generate_question(body: GenerateQuestionIn) -> tuple[DomainQuestion, Usage]:
+def question_prompt(body: GenerateQuestionIn) -> str:
     prompt = _domain_brief(body.domain)
+    if body.part_of_domain:
+        prompt += ("\n\nThese requirements are only part of the domain; other questions on the card cover the rest. "
+                   "Write the question and its help for these requirements only, not for the whole domain: "
+                   "ask about what they need, and leave out the domain's other topics.")
     if body.existing_question:
         prompt += ("\n\nThe question is already written. Return it unchanged as the question, and write "
                    f"the help for it:\n{body.existing_question}")
-    return await provider.structured(output=DomainQuestion, system=GEN_SYSTEM, content=prompt, effort="medium", max_tokens=16000)
+    return prompt
+
+
+async def generate_question(body: GenerateQuestionIn) -> tuple[DomainQuestion, Usage]:
+    return await provider.structured(output=DomainQuestion, system=GEN_SYSTEM, content=question_prompt(body), effort="medium", max_tokens=16000)
 
 
 async def tag_question(body: TagQuestionIn) -> tuple[Tags, Usage]:
