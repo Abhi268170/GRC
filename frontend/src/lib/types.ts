@@ -256,6 +256,7 @@ export interface BuilderQuestion {
   id: string;
   text: string;
   help_text: string | null;
+  help: QuestionHelp | null;
   sort_order: number;
   origin: "ai_generated" | "ai_generated_edited" | "manual";
   requirement_ids: string[];
@@ -287,6 +288,7 @@ export interface AssessmentVersionDetail {
   description: string | null;
   generation_status: JobState;
   published_at: string | null;
+  records: string[]; // kinds of records asked for on the documents card before a run starts
   domains: BuilderDomain[];
   coverage: { total: number; covered: number; uncovered: string[] };
   latest_job: { id: string; type: string; status: string; error: string | null } | null;
@@ -321,7 +323,10 @@ export type RunStatus = "intake" | "in_progress" | "generating_outputs" | "in_re
 export type DomainStatus = "not_started" | "in_progress" | "completed" | "changes_requested";
 export interface Person { id: string; full_name: string }
 
+export type AnswerMode = "cards" | "chat";
+
 export interface RunSummary {
+  answer_mode: AnswerMode;
   id: string;
   title: string;
   status: RunStatus;
@@ -355,7 +360,10 @@ export interface IntakeQuestion { id: string; text: string; hint: string | null;
 
 export interface RunDetail extends RunSummary {
   assessment_description: string | null;
-  intake: { status: string; questions?: IntakeQuestion[]; answers?: Record<string, string>; context_summary?: string } | null;
+  intake: {
+    status: string; questions?: IntakeQuestion[]; answers?: Record<string, string>; context_summary?: string;
+    document_ids?: string[]; prefilled?: number; prefill_error?: string;
+  } | null;
   intake_job: string | null;
   outputs_job_status: string | null;
   outputs_job_error: string | null;
@@ -363,6 +371,8 @@ export interface RunDetail extends RunSummary {
   can_review: boolean;
   is_admin: boolean;
   ai_paused: boolean;
+  records: string[]; // kinds of records to upload on the documents card before the start
+  documents: EvidenceFile[]; // during the intake: what was uploaded on that card
 }
 
 export interface Evaluation {
@@ -401,7 +411,25 @@ export interface QuestionState {
   proposed_na: boolean;
   proposed_na_reason: string | null;
   requirement_keys: string[];
+  /** What the person wrote (for answers given in the earlier chat: the guide's note of it). */
   answer: string | null;
+  /** Help written when the assessment was built. Null: the assessment has only the earlier help text. */
+  help: QuestionHelp | null;
+}
+
+/** The help shown on a question's card, under its four labels. */
+export interface QuestionHelp {
+  what: string;
+  why: string;
+  how: string;
+  documents: string[];
+}
+
+/** The open card as the person filled it in. */
+export interface CardSubmit {
+  question_id: string;
+  text: string;
+  evidence_ids: string[];
 }
 
 export interface EvidenceFile {
@@ -425,6 +453,7 @@ export interface ChatMessage {
 }
 
 export interface Workspace {
+  answer_mode: AnswerMode;
   run_id: string;
   run_status: RunStatus;
   domain: RunDomainSummary;

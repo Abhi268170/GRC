@@ -34,11 +34,17 @@ class ParsedFramework(BaseModel):
 
 class GenerateQuestionIn(BaseModel):
     domain: DomainScope
+    existing_question: str | None = None  # set to keep a question as written and only write what goes with it
 
 
 class DomainQuestion(BaseModel):
-    text: str = Field(description="The domain's single opening question, in plain conversational English.")
-    help_text: str = Field(description="A one-line intro, then exactly one '- ' bullet per control, then one short line on useful evidence.")
+    """A domain's question and the help its card shows with it."""
+
+    text: str = Field(description="The domain's single question, in plain conversational English.")
+    what: str = Field(description="What this is about: one sentence saying what the question covers, in plain words.")
+    why: str = Field(description="Why it matters: one or two sentences on what can go wrong without it, for a company, not for an auditor.")
+    how: str = Field(description="How to answer: two or three sentences on what a good answer covers (what is in place, the tools, who is responsible, how often, what is written down).")
+    documents: list[str] = Field(description="Documents to upload: three to six short names of documents, exports or screenshots that would support the answer, e.g. 'Acceptable use policy'.")
 
 
 class TagQuestionIn(BaseModel):
@@ -87,14 +93,25 @@ class TailorDomainIn(BaseModel):
 
 class TailorIn(BaseModel):
     company: Company
-    intake: list[IntakeAnswer]
+    intake: list[IntakeAnswer] = Field(default_factory=list)  # answers of the earlier questionnaire
+    documents: list[str] = Field(default_factory=list)  # summaries of the documents uploaded before the start
     domains: list[TailorDomainIn]
+
+
+# ---------- records to ask for before the start: POST /v1/assessment/records ----------
+
+class RecordsIn(BaseModel):
+    domains: list[DomainScope]
+
+
+class RecordList(BaseModel):
+    records: list[str] = Field(description="Five to eight short names of kinds of records, each a few words.")
 
 
 class TailoredQuestion(BaseModel):
     key: str = Field(description="The question key you were given, e.g. Q3.")
     text: str = Field(description="The question reworded for this company. Keep its meaning and everything it asks about.")
-    propose_na: bool = Field(description="True only if the intake answers make it very likely the whole question doesn't apply.")
+    propose_na: bool = Field(description="True only if what is known about the company makes it very likely the whole question doesn't apply.")
     na_reason: str | None = Field(description="Why it likely doesn't apply, in one sentence. Null if propose_na is false.")
 
 
@@ -152,7 +169,7 @@ class OpenDomain(BaseModel):
 class CrossAnalysisIn(BaseModel):
     company: Company
     domains: list[OpenDomain]  # only requirements that are still open
-    source: Literal["chat", "requirement"]
+    source: Literal["chat", "requirement", "documents"]
     text: str | None = None
     evidence: list[EvidenceFile] = Field(default_factory=list)
 
@@ -309,7 +326,7 @@ class NogaRanking(BaseModel):
 __all__ = [
     "AdaptedAction", "AdaptedRisk", "CrossAnalysisIn", "CrossRating", "CrossResult", "DomainNarrative", "DomainQuestion",
     "EvidenceDigest", "EvidenceDigestIn", "ExistingSuggestion", "FrameworkCoverage", "GenerateQuestionIn", "IntakeAnswer",
-    "IntakeIn", "IntakeQuestion", "IntakeQuestions", "KeyedQuestion", "Narrative", "NogaCandidate", "NogaClassifyIn",
+    "IntakeIn", "IntakeQuestion", "IntakeQuestions", "KeyedQuestion", "Narrative", "RecordList", "RecordsIn", "NogaCandidate", "NogaClassifyIn",
     "NogaRanking", "OpenControl", "OpenDomain",
     "OpenRequirement", "ParseFrameworkIn", "ParsedClause", "ParsedFramework", "RatedRequirement", "ResultControl",
     "ResultDomain", "ResultsIn", "SuggestedAction", "SuggestedRisk", "TagQuestionIn", "Tags", "TailorDomainIn", "TailorIn",

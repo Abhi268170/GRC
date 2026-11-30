@@ -25,9 +25,12 @@ class EvidenceNotReady(Exception):
     """Evidence is still being read; the job should be retried shortly."""
 
 
-async def analyze(db: AsyncSession, run_id: uuid.UUID, payload: dict) -> dict:
-    """payload: {"source": "chat"|"requirement", "text": str|None, "evidence_ids": [...],
-    "target_requirement_version_id": str|None, "author": str|None}"""
+async def analyze(db: AsyncSession, run_id: uuid.UUID, payload: dict, before_start: bool = False) -> dict:
+    """payload: {"source": "chat"|"requirement"|"documents", "text": str|None, "evidence_ids": [...],
+    "target_requirement_version_id": str|None, "author": str|None}
+
+    before_start: the documents uploaded before the assessment started, rated while the run is still
+    in its intake (the prefill)."""
     run = await db.get(AssessmentRun, run_id)
     if await ai.over_budget(db, run.id):
         return {"skipped": "AI budget for this assessment is used up"}
@@ -76,7 +79,7 @@ async def analyze(db: AsyncSession, run_id: uuid.UUID, payload: dict) -> dict:
         "/cross-analysis",
         contracts.CrossAnalysisIn(
             company=await company_contract(db, run), domains=domains,
-            source="requirement" if payload.get("source") == "requirement" else "chat", text=text or None,
+            source=payload.get("source") if payload.get("source") in ("requirement", "documents") else "chat", text=text or None,
             evidence=[contracts.EvidenceFile(id=str(ev.id), filename=ev.filename, summary=ev.summary, text=ev.extracted_text)
                       for ev in evidence]),
         contracts.CrossResult, ai.UsageTag("cross_analysis", tenant_of(db), run.id))
@@ -90,7 +93,7 @@ async def analyze(db: AsyncSession, run_id: uuid.UUID, payload: dict) -> dict:
         select(RequirementEvaluation).where(RequirementEvaluation.run_id == run.id)
         .with_for_update().execution_options(populate_existing=True))).scalars()}
     await db.refresh(run)
-    if run.status not in ("in_progress", "changes_requested"):
+    if run.status not in (("intake",) if before_start else ("in_progress", "changes_requested")):
         return {"skipped": "the assessment is no longer open for answers"}
     for item in result.ratings:
         if item.requirement not in by_key:

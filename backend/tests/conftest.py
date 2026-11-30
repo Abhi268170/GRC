@@ -156,11 +156,15 @@ class FakeAI:
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
         self.steps: list[list] = []  # each entry: the events of one guide step
+        self.replies: dict[str, object] = {}  # path -> the output to give, or a function of the request that returns it
         self.usage = contracts.Usage(model="fake", input_tokens=10, output_tokens=5, cost_usd=0.01)
 
     async def call(self, path, body, output, usage=None):
         self.calls.append((path, body))
         await ai.record_usage(usage, self.usage)
+        if path in self.replies:
+            reply = self.replies[path]
+            return reply(body) if callable(reply) else reply
         if path == "/intake/questions":
             return output(questions=[contracts.IntakeQuestion(id="i1", text="Where is it hosted?", hint=None, options=[])])
         if path == "/evidence/digest":

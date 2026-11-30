@@ -155,7 +155,7 @@ async def company_contract(db: AsyncSession, run: AssessmentRun | None = None) -
     tenant = await company(db)
     summary = (run.intake_summary or {}).get("context_summary") if run is not None else None
     return contracts.Company(name=tenant.name, industry=tenant.industry, employees=tenant.employee_count,
-                             context_summary=summary)
+                             description=(tenant.profile or {}).get("description") or None, context_summary=summary)
 
 
 async def evaluations_by_req(db: AsyncSession, run_id: uuid.UUID) -> dict[uuid.UUID, RequirementEvaluation]:

@@ -8,7 +8,7 @@ import { useState } from "react";
 import { FrameworkBadge } from "@/components/app/status";
 import { Bar, DomainStatusBadge, MandatoryBadge, MaturityBadge } from "@/components/runs/badges";
 import { allConfirmed, CompleteOrReopen, useDomainWorkspace } from "@/components/runs/domain-actions";
-import { isConfirmed, RequirementSheet, statusText } from "@/components/runs/requirements";
+import { isConfirmed, RequirementCards, statusText } from "@/components/runs/requirements";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -44,7 +44,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function Detail({ r, w, runId, position }: { r: RequirementState; w: Workspace; runId: string; position: string }) {
   const e = r.evaluation;
   const st = statusText(e);
-  // The answers recorded in the conversation (as the guide noted them) on the questions that cover this requirement.
+  // What was written on the question cards that cover this requirement.
   const said = w.questions.filter((q) => q.answer && q.requirement_keys.includes(r.key));
   const files = new Map<string, { name: string; excerpts: string[] }>();
   for (const c of e?.citations ?? []) {
@@ -102,12 +102,12 @@ function Detail({ r, w, runId, position }: { r: RequirementState; w: Workspace; 
           </div>
         ) : (
           <p className="rounded-3xl bg-muted p-5 text-sm text-muted-foreground">
-            No rating yet. Answer it in the conversation, or give your answer and rating here.
+            No rating yet. Answer it on the question card, or give your answer and rating here.
           </p>
         )}
       </Section>
 
-      <Section title="From the conversation">
+      <Section title="From your answers">
         {said.length === 0 && !e?.answer && <p className="text-sm text-muted-foreground">Nothing recorded for this requirement yet.</p>}
         <div className="space-y-2">
           {said.map((q) => (
@@ -173,13 +173,13 @@ export default function DomainReview() {
   return (
     <div className="flex h-[calc(100vh-4.6rem)] flex-col gap-3 p-3">
       <div className="flex items-center gap-4 rounded-3xl bg-card px-4 py-3 sm:px-5">
-        <Link href={back} className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground hover:text-foreground" aria-label="Back to the conversation"><ChevronLeft className="size-4" /></Link>
+        <Link href={back} className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground hover:text-foreground" aria-label="Back to the questions"><ChevronLeft className="size-4" /></Link>
         <div className="min-w-0 flex-1">
           <p className="truncate text-lg font-medium tracking-tight"><span className="font-normal text-muted-foreground">Review · </span>{w.domain.name}</p>
           <div className="flex items-center gap-2"><Bar value={confirmed} max={reqs.length} className="hidden w-24 shrink-0 sm:flex" /><span className="whitespace-nowrap text-xs text-muted-foreground">{confirmed}/{reqs.length} confirmed</span></div>
         </div>
         <span className="hidden sm:inline-flex"><DomainStatusBadge status={w.domain.status} /></span>
-        <Button variant="outline" size="sm" asChild className="hidden sm:inline-flex"><Link href={back}><MessagesSquare /> Conversation</Link></Button>
+        <Button variant="outline" size="sm" asChild className="hidden sm:inline-flex"><Link href={back}><MessagesSquare /> Questions</Link></Button>
         <CompleteOrReopen w={w} domain={domain} />
       </div>
 
@@ -257,8 +257,8 @@ export default function DomainReview() {
         </div>
       )}
 
-      <RequirementSheet requirement={reqs.find((r) => r.id === editing) ?? null} runId={id} evidence={w.evidence} editable={w.editable} aiPaused={w.ai_paused}
-        busy={saveRequirement.isPending || verify.isPending} onClose={() => setEditing(null)}
+      <RequirementCards requirement={reqs.find((r) => r.id === editing) ?? null} requirements={reqs} runId={id} evidence={w.evidence} editable={w.editable} aiPaused={w.ai_paused}
+        busy={saveRequirement.isPending || verify.isPending} onClose={() => setEditing(null)} onOpen={(next) => { setSelected(next); setEditing(next); }}
         onSave={(r, v) => saveRequirement.mutate({ r, v })} onConfirm={(ev) => verify.mutate(ev)} onUpload={upload} />
     </div>
   );

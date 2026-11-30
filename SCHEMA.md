@@ -286,6 +286,7 @@ assessment_version
   status              text check in ('draft','published','deprecated'),
   title, description,
   generation_status   text check in ('none','pending','processing','done','failed') default 'none',
+  records             jsonb null,          -- kinds of records the documents card asks for before a run starts (up to 8)
   published_at, published_by, created_at, updated_at
   unique (assessment_id, version)
 
@@ -306,7 +307,8 @@ question
   id, assessment_version_id → assessment_version,
   assessment_version_domain_id → assessment_version_domain,
   text                text not null,
-  help_text           text null,
+  help_text           text null,              -- the earlier single help text; `help` replaces it
+  help                jsonb null,             -- shown on the question's card: {"what","why","how","documents":[...]}
   sort_order          int not null,
   origin              text check in ('ai_generated','ai_generated_edited','manual'),
   created_at, updated_at
@@ -333,6 +335,7 @@ assessment_run
   started_by → app_user, started_at,
   submitted_at, approved_by → app_user, approved_at,
   intake_summary      jsonb null,          -- structured context extracted by AI from intake
+  answer_mode         varchar(16) not null default 'cards',  -- 'cards' | 'chat': how domain questions are answered, chosen at the start
   created_at, updated_at
 
 run_domain
@@ -357,7 +360,7 @@ run_question                               -- per-run tailored questions + follo
   created_at, updated_at
 ```
 
-Base `run_question` rows map 1:1 to `question` rows (wording/order may differ); the intake can't add or remove base questions. Follow-ups inherit requirement tags from their parent question.
+Base `run_question` rows map 1:1 to `question` rows (wording/order may differ); the intake can't add or remove base questions. Follow-ups inherit requirement tags from their parent question. Follow-ups are no longer created: a question's card is answered in one submission (they remain for runs answered in the earlier chat).
 
 ### 4.7 Responses & Evidence
 
@@ -365,7 +368,7 @@ Base `run_question` rows map 1:1 to `question` rows (wording/order may differ); 
 response
   id, run_id → assessment_run,
   run_question_id → run_question,
-  answer_text         text null,
+  answer_text         text null,              -- what the person wrote on the question's card (chat answers: the guide's note of them)
   is_na               bool default false,
   na_reason           text null,              -- required when is_na
   answered_by → app_user, answered_at, updated_at

@@ -10,6 +10,7 @@ from app.models import (
     AppUser,
     AssessmentRun,
     AssessmentVersion,
+    Evidence,
     Job,
     Notification,
     ReviewComment,
@@ -21,7 +22,7 @@ from app.models import (
 )
 from app.services import ai
 from app.services import runs as svc
-from app.api.runs.schemas import ActionOut, DomainSummary, Person, RiskOut, RunSummary
+from app.api.runs.schemas import ActionOut, DomainSummary, EvidenceOut, Person, RiskOut, RunSummary
 
 
 async def _person(db: TenantDB, user_id: uuid.UUID | None) -> Person | None:
@@ -59,7 +60,7 @@ async def _summary(db: TenantDB, run: AssessmentRun) -> RunSummary:
         version_deprecated=version.status == "deprecated", started_by=await _person(db, run.started_by),
         started_at=run.started_at, approved_at=run.approved_at, progress=round(100 * verified / total) if total else 0,
         domains_total=len(domains), domains_completed=sum(1 for s in domains if s == "completed"),
-        score=float(score) if score is not None else None,
+        score=float(score) if score is not None else None, answer_mode=run.answer_mode,
     )
 
 async def _latest_job(db: TenantDB, run_id: uuid.UUID, types: tuple[str, ...]) -> Job | None:
@@ -95,3 +96,8 @@ async def risk_out(db: TenantDB, scope: svc.RunScope | None, r: Risk) -> RiskOut
                    likelihood=r.likelihood, impact=r.impact, score=r.likelihood * r.impact, treatment=r.treatment,
                    owner=await _person(db, r.owner_id),
                    requirement_keys=await _keys(db, scope, RiskRequirement, "risk_id", r.id) if scope else [])
+
+
+def evidence_out(ev: Evidence) -> EvidenceOut:
+    return EvidenceOut(id=ev.id, filename=ev.filename, content_type=ev.content_type, size_bytes=ev.size_bytes,
+                       processing_status=ev.processing_status, summary=ev.summary, uploaded_by=ev.uploaded_by, created_at=ev.created_at)

@@ -1,18 +1,55 @@
-"""Pre-assessment intake: the AI service writes a few context questions from the controls in
-scope, then tailors the run's questions (wording, order, proposed N/A) from the answers.
+"""Pre-assessment intake. The run starts on the documents card: the person uploads up to five
+records (the kinds the assessment asks for are listed on the card), or continues without any.
+Then, in one background job:
+1. the run's questions are tailored (wording, order, proposed N/A) from the company profile and
+   the documents' summaries;
+2. the documents are rated against every requirement of the assessment (the prefill), so the
+   domains open with AI suggestions a person confirms.
 
-Tailoring can never add or remove questions; proposed N/A is only a suggestion the user confirms."""
+Runs started before the documents card may still carry the earlier questionnaire's answers;
+tailoring uses them too. Tailoring can never add or remove questions; proposed N/A is only a
+suggestion the user confirms."""
 
+import logging
 import uuid
+from collections import Counter
 
 import ai_contracts as contracts
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import tenant_of
-from app.models import AssessmentRun, RunDomain, RunQuestion
-from app.services import ai
+from app.models import AssessmentRun, AssessmentVersion, Evidence, RunDomain, RunQuestion
+from app.services import ai, cross_analysis
 from app.services.runs import company_contract, load_run_scope
+
+log = logging.getLogger("intake")
+MAX_DOCUMENTS = 5
+MAX_RECORDS = 8
+
+
+async def records_for(db: AsyncSession, run: AssessmentRun) -> list[str]:
+    """The kinds of records shown on the documents card. An assessment built before the card has
+    none written, so the evidence its requirements name most often is used instead."""
+    version = await db.get(AssessmentVersion, run.assessment_version_id)
+    if version.records:
+        return list(version.records)
+    scope = await load_run_scope(db, run.assessment_version_id)
+    counts: Counter[str] = Counter()
+    names: dict[str, str] = {}
+    for d in scope.domains:
+        for r in d.requirements:
+            for e in r.evidence:
+                key = " ".join(e.split()).lower()
+                if key and len(key) <= 80:
+                    counts[key] += 1
+                    names.setdefault(key, " ".join(e.split()))
+    return [names[k] for k, _ in counts.most_common(MAX_RECORDS)]
+
+
+async def documents(db: AsyncSession, run: AssessmentRun) -> list[Evidence]:
+    """The documents uploaded on the documents card: every file of the run while it is in its intake."""
+    return list((await db.execute(select(Evidence).where(Evidence.run_id == run.id).order_by(Evidence.created_at))).scalars())
 
 
 async def generate_intake(db: AsyncSession, run_id: uuid.UUID) -> dict:
@@ -32,6 +69,8 @@ async def tailor(db: AsyncSession, run_id: uuid.UUID) -> dict:
     intake = dict(run.intake_summary or {})
     answers = [contracts.IntakeAnswer(question=q["text"], answer=intake.get("answers", {}).get(q["id"]) or None)
                for q in intake.get("questions", [])]
+    docs = [ev for eid in intake.get("document_ids", []) if (ev := await db.get(Evidence, uuid.UUID(eid)))
+            and ev.run_id == run.id and ev.processing_status == "ready"]
 
     domains = (await db.execute(select(RunDomain).where(RunDomain.run_id == run.id))).scalars().all()
     scope = await load_run_scope(db, run.assessment_version_id)
@@ -51,7 +90,8 @@ async def tailor(db: AsyncSession, run_id: uuid.UUID) -> dict:
 
     result = await ai.call(
         "/intake/tailor",
-        contracts.TailorIn(company=await company_contract(db), intake=answers, domains=tailor_domains),
+        contracts.TailorIn(company=await company_contract(db), intake=answers,
+                           documents=[f"{ev.filename}: {ev.summary or ''}" for ev in docs], domains=tailor_domains),
         contracts.Tailoring, ai.UsageTag("tailoring", tenant_of(db), run.id))
 
     for tq in result.questions:
@@ -70,11 +110,28 @@ async def tailor(db: AsyncSession, run_id: uuid.UUID) -> dict:
                 keyed[k].sort_order = i * 10
 
     intake["context_summary"] = result.context_summary
+    out = {"tailored": len(result.questions), "proposed_na": sum(1 for q in keyed.values() if q.proposed_na)}
+
+    if docs:
+        # Saved first, so the page can say the documents are being rated and the rating sees the summary.
+        run.intake_summary = {**intake, "status": "prefilling"}
+        await db.commit()
+        try:
+            prefill = await cross_analysis.analyze(db, run.id, {"source": "documents", "evidence_ids": [str(ev.id) for ev in docs]},
+                                                   before_start=True)
+            out["prefilled"] = len(prefill.get("updated", []))
+            intake["prefilled"] = out["prefilled"]
+        except ai.AIError as e:  # the assessment can still be answered; the documents stay attached to the run
+            await db.rollback()
+            run = await db.get(AssessmentRun, run_id)
+            log.warning("prefill for run %s failed: %s", run_id, e)
+            intake["prefill_error"] = str(e)
+
     intake["status"] = "tailored"
     run.intake_summary = intake
     run.status = "in_progress"
     await db.flush()
-    return {"tailored": len(result.questions), "proposed_na": sum(1 for q in keyed.values() if q.proposed_na)}
+    return out
 
 
 def _domain_avd(domains: list[RunDomain], run_domain_id: uuid.UUID) -> uuid.UUID | None:

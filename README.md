@@ -116,7 +116,7 @@ docker compose -f docker-compose.test.yml down -v
 | `backend/app/core/` | Config, database sessions, auth, queue, storage, rate limits, uploads, logging |
 | `backend/alembic/` | Two migration trees: `control/` and `tenant/` |
 | `backend/tests/`, `ai-service/tests/` | Automated tests |
-| `ai-service/app/` | `tasks.py` (prompts per task), `guide.py` (the guided chat), `provider.py` (the model SDK), `rendering.py` |
+| `ai-service/app/` | `tasks.py` (prompts per task), `cards.py` (the question cards), `guide.py` (the earlier guided chat, no longer used by the app's pages), `provider.py` (the model SDK), `rendering.py` |
 | `packages/ai_contracts/` | Request and response models of the AI service API, used by both sides |
 | `deploy/Caddyfile` | Reverse proxy configuration |
 | `scripts/e2e_smoke.py` | End-to-end smoke test |

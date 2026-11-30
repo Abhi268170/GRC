@@ -1,14 +1,14 @@
 "use client";
 
-import { Check, ChevronsLeft, ChevronsRight, FileText, Loader2, Paperclip, Plus, UserCheck, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronsLeft, ChevronsRight, FileText, Loader2, Paperclip, Plus, UserCheck, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { FrameworkBadge } from "@/components/app/status";
 import { MandatoryBadge, MATURITY_LABEL, MaturityBadge } from "@/components/runs/badges";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Evaluation, EvidenceFile, RequirementState } from "@/lib/types";
@@ -36,10 +36,12 @@ function Dot({ e }: { e: Evaluation | null }) {
   return <span className={`size-2.5 rounded-full ${cls}`} />;
 }
 
-/** Requirements side panel: a slim rail by default, expandable to compact cards. Click opens the detail sheet. */
-export function RequirementsRail({ requirements, expanded, onToggle, onOpen, analysisPending, editable, onConfirmAll, confirming }: {
+/** Requirements side panel: compact cards by default, collapsible to a slim rail. Click opens the detail sheet. */
+export function RequirementsRail({ requirements, expanded, onToggle, onOpen, analysisPending, editable, onConfirmAll, confirming, width, animate = true }: {
   requirements: RequirementState[]; expanded: boolean; analysisPending: boolean; editable: boolean; confirming: boolean;
   onToggle: () => void; onOpen: (r: RequirementState) => void; onConfirmAll: () => void;
+  /** Width of the expanded panel in pixels (22rem when not given); `animate` is off while it is being dragged. */
+  width?: number; animate?: boolean;
 }) {
   const confirmed = requirements.filter((r) => isConfirmed(r.evaluation)).length;
   const suggested = requirements.filter((r) => r.evaluation?.status === "ai_suggested").length;
@@ -75,7 +77,7 @@ export function RequirementsRail({ requirements, expanded, onToggle, onOpen, ana
         </div>
   );
   const expandedView = (
-      <div className="flex h-full w-[22rem] flex-col">
+      <div className={`flex h-full flex-col ${width ? "" : "w-[22rem]"}`} style={width ? { width } : undefined}>
         <div className="flex items-start justify-between gap-2 px-5 pb-2 pt-5">
           <div>
             <p className="text-[15px] text-muted-foreground">Requirements</p>
@@ -111,7 +113,8 @@ export function RequirementsRail({ requirements, expanded, onToggle, onOpen, ana
       </div>
   );
   return (
-    <div className={`relative h-full overflow-hidden transition-[width] duration-350 ease-smooth ${expanded ? "w-[22rem]" : "w-16"}`}>
+    <div style={expanded && width ? { width } : undefined}
+      className={`relative h-full overflow-hidden ${animate ? "transition-[width] duration-350 ease-smooth" : ""} ${expanded ? (width ? "" : "w-[22rem]") : "w-16"}`}>
       <div inert={expanded} aria-hidden={expanded}
         className={`absolute inset-y-0 left-0 transition-opacity ${expanded ? "pointer-events-none opacity-0 duration-150" : "opacity-100 delay-150 duration-200"}`}>
         {collapsedView}
@@ -144,25 +147,62 @@ function RatingPicker({ value, onChange, allowAi }: { value: number | "na" | nul
   );
 }
 
-/** Opened from the rail: the requirement with its answer, rating and evidence fields. */
-export function RequirementSheet({ requirement, runId, evidence, editable, aiPaused, onClose, onSave, onConfirm, onUpload, busy }: {
-  requirement: RequirementState | null; runId: string; evidence: EvidenceFile[]; editable: boolean; aiPaused: boolean; busy: boolean;
-  onClose: () => void; onSave: (r: RequirementState, v: RequirementInput) => void; onConfirm: (e: Evaluation) => void;
-  onUpload: (f: File) => Promise<EvidenceFile | undefined>;
+const STACK_DEPTH = 3; // cards visible behind the open one
+
+/**
+ * The requirements as a stack of cards in a dialog: the open requirement on top with its answer, rating
+ * and evidence fields, the ones after it peeking out behind. The arrows move through the stack.
+ * Only the open card has content; the others are the stack's edges.
+ */
+export function RequirementCards({ requirement, requirements, runId, evidence, editable, aiPaused, onClose, onOpen, onSave, onConfirm, onUpload, busy }: {
+  requirement: RequirementState | null; requirements: RequirementState[]; runId: string; evidence: EvidenceFile[];
+  editable: boolean; aiPaused: boolean; busy: boolean;
+  onClose: () => void; onOpen: (id: string) => void; onSave: (r: RequirementState, v: RequirementInput) => void;
+  onConfirm: (e: Evaluation) => void; onUpload: (f: File) => Promise<EvidenceFile | undefined>;
 }) {
+  const index = requirement ? requirements.findIndex((r) => r.id === requirement.id) : -1;
+  const total = requirements.length;
+  const step = (by: number) => onOpen(requirements[(index + by + total) % total].id);
+  const arrow = "flex size-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/15 hover:text-white disabled:opacity-40";
   return (
-    <Sheet open={!!requirement} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side="right" className="w-full gap-0 overflow-y-auto p-0 sm:max-w-xl">
-        {requirement && (
-          <SheetBody key={requirement.id} r={requirement} runId={runId} evidence={evidence} editable={editable}
-            aiPaused={aiPaused} busy={busy} onSave={onSave} onConfirm={onConfirm} onUpload={onUpload} />
+    <Dialog open={!!requirement} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} overlayClassName="bg-black/45 supports-backdrop-filter:backdrop-blur-sm"
+        className="max-w-[calc(100%-2rem)] gap-3 bg-transparent p-0 shadow-none ring-0 sm:max-w-5xl">
+        {requirement && index >= 0 && (
+          <>
+            <div className="flex items-center gap-1 px-1 text-sm text-white/90">
+              <span className="mr-auto">Requirement {index + 1} of {total}</span>
+              <button type="button" className={arrow} onClick={() => step(-1)} disabled={total < 2} aria-label="Previous requirement"><ArrowLeft className="size-4" /></button>
+              <button type="button" className={arrow} onClick={() => step(1)} disabled={total < 2} aria-label="Next requirement"><ArrowRight className="size-4" /></button>
+              <DialogClose className={arrow} aria-label="Close"><X className="size-4" /></DialogClose>
+            </div>
+            <div className="grid pb-12">
+              {requirements.map((r, i) => {
+                const offset = i - index;
+                if (offset < -1 || offset > STACK_DEPTH + 1) return null;
+                // Behind the open card: lower and smaller. The one just left: slid out to the left.
+                const style: React.CSSProperties = offset < 0
+                  ? { transform: "translateX(-115%) rotate(-6deg)", opacity: 0 }
+                  : { transform: `translateY(${offset * 14}px) scale(${1 - offset * 0.05})`, opacity: offset > STACK_DEPTH ? 0 : 1 - offset * 0.18 };
+                return (
+                  <div key={r.id} inert={offset !== 0} aria-hidden={offset !== 0} style={{ ...style, zIndex: 50 - Math.abs(offset), gridArea: "1 / 1" }}
+                    className="flex max-h-[min(86vh,56rem)] min-h-64 origin-bottom flex-col overflow-hidden rounded-3xl bg-popover text-popover-foreground shadow-[0_24px_60px_-20px_rgb(0_0_0/0.35)] transition-[transform,opacity] duration-450 ease-smooth motion-reduce:transition-none">
+                    {offset === 0 && (
+                      <CardBody r={r} runId={runId} evidence={evidence} editable={editable} aiPaused={aiPaused} busy={busy}
+                        onSave={onSave} onConfirm={onConfirm} onUpload={onUpload} />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }
 
-function SheetBody({ r, runId, evidence, editable, aiPaused, busy, onSave, onConfirm, onUpload }: {
+function CardBody({ r, runId, evidence, editable, aiPaused, busy, onSave, onConfirm, onUpload }: {
   r: RequirementState; runId: string; evidence: EvidenceFile[]; editable: boolean; aiPaused: boolean; busy: boolean;
   onSave: (r: RequirementState, v: RequirementInput) => void; onConfirm: (e: Evaluation) => void; onUpload: (f: File) => Promise<EvidenceFile | undefined>;
 }) {
@@ -191,11 +231,14 @@ function SheetBody({ r, runId, evidence, editable, aiPaused, busy, onSave, onCon
   });
 
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="flex min-h-0 flex-1 flex-col animate-in fade-in-0 duration-300 ease-smooth">
+      <div className="@container min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
+      <div className="grid @3xl:grid-cols-2">
+      <div className="@3xl:pb-6">
       <div className="space-y-4 p-6 pb-4">
         <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><span className="font-mono">{r.key}</span>· {r.control}<MandatoryBadge value={r.mandatory} /></p>
-        <SheetTitle className="text-xl font-normal leading-snug tracking-tight">{r.statement}</SheetTitle>
-        <SheetDescription className="sr-only">Answer, rate and attach evidence for this requirement.</SheetDescription>
+        <DialogTitle className="text-xl font-normal leading-snug tracking-tight">{r.statement}</DialogTitle>
+        <DialogDescription className="sr-only">Answer, rate and attach evidence for this requirement.</DialogDescription>
         <div className="space-y-3 rounded-2xl bg-muted px-4 py-3 text-sm">
           {r.guidance && <div><p className="font-medium">How to meet it</p><p className="mt-0.5">{r.guidance}</p></div>}
           {r.evidence.length > 0 && (
@@ -242,17 +285,14 @@ function SheetBody({ r, runId, evidence, editable, aiPaused, busy, onSave, onCon
         </div>
       )}
 
+      </div>
+
       {editable ? (
-        <div className="flex-1 space-y-6 p-6">
+        <div className="space-y-6 p-6 @3xl:border-l">
           <div className="space-y-2">
             <Label htmlFor="req-answer">Your answer</Label>
             <Textarea id="req-answer" rows={4} maxLength={4000} value={answer} onChange={(ev) => setAnswer(ev.target.value)}
               placeholder="Describe what your company does for this requirement." />
-          </div>
-          <div className="space-y-2">
-            <Label>Rating</Label>
-            <RatingPicker value={rating} onChange={setRating} allowAi={!aiPaused} />
-            {rating === "na" && <Textarea rows={2} value={naReason} onChange={(ev) => setNaReason(ev.target.value)} placeholder="Why doesn't this apply?" />}
           </div>
           <div className="space-y-2">
             <Label>Evidence</Label>
@@ -298,13 +338,21 @@ function SheetBody({ r, runId, evidence, editable, aiPaused, busy, onSave, onCon
               )}
             </div>
           </div>
+          <div className="space-y-2">
+            <Label>Rating</Label>
+            <RatingPicker value={rating} onChange={setRating} allowAi={!aiPaused} />
+            {rating === "na" && <Textarea rows={2} value={naReason} onChange={(ev) => setNaReason(ev.target.value)} placeholder="Why doesn't this apply?" />}
+          </div>
         </div>
       ) : (
         <p className="p-6 text-sm text-muted-foreground">{e?.answer ? <>Answer: {e.answer}</> : "This requirement can't be edited right now."}</p>
       )}
 
+      </div>
+      </div>
+
       {editable && (
-        <div className="sticky bottom-0 space-y-2 border-t bg-popover p-4">
+        <div className="space-y-2 border-t bg-popover p-4">
           <Button className="w-full" size="lg" onClick={save} disabled={!changed || !canSave || busy || processing || unreadable}>
             {busy ? <Loader2 className="animate-spin" /> : rating === null ? null : <Check />}
             {rating === null ? "Ask AI to rate" : "Save rating"}

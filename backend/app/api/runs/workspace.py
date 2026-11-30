@@ -27,10 +27,10 @@ from app.models import (
     RunDomain,
     RunQuestion,
 )
-from app.services import ai, guide, jobs
+from app.services import ai, cards, guide, jobs
 from app.services import runs as svc
 from app.api.runs.lifecycle import get_run
-from app.api.runs.schemas import Citation, EvaluationIn, EvaluationOut, EvidenceOut, MessageIn, MessageOut, NaIn, QuestionState, RequirementIn, RequirementState, RunDetail, Workspace
+from app.api.runs.schemas import Citation, EvaluationIn, EvaluationOut, EvidenceOut, MessageIn, MessageOut, NaIn, QuestionHelp, QuestionState, RequirementIn, RequirementState, RunDetail, Workspace
 from app.api.runs.views import _ai_paused, _domain_summary, _person
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -63,6 +63,8 @@ async def workspace(run_id: uuid.UUID, run_domain_id: uuid.UUID, db: TenantDB, m
         Evidence.run_id == run.id, Evidence.processing_status.in_(("pending", "processing"))))).scalars().all()
     await jobs.expire_stale(db, run.id, *unread)  # jobs that can no longer finish must not leave the page waiting
     await _ensure_first_question(db, run, rd)
+    if run.answer_mode == "cards" and run.status in ("in_progress", "changes_requested") and rd.status != "completed" and await cards.retire_follow_ups(db, rd):
+        await db.commit()  # follow-ups left open by the earlier conversation: cards don't ask any
     scope = await svc.load_run_scope(db, run.assessment_version_id)
     evals = await svc.evaluations_by_req(db, run.id)
 
@@ -71,15 +73,18 @@ async def workspace(run_id: uuid.UUID, run_domain_id: uuid.UUID, db: TenantDB, m
     qs = (await db.execute(select(RunQuestion).where(RunQuestion.run_domain_id == rd.id)
                            .order_by(RunQuestion.sort_order, RunQuestion.created_at))).scalars().all()
     answers = dict((await db.execute(select(Response.run_question_id, Response.answer_text).where(Response.run_id == run.id))).all())
-    help_texts = dict((await db.execute(select(Question.id, Question.help_text).where(
-        Question.id.in_([q.question_id for q in qs if q.question_id])))).all()) if qs else {}
+    authored = {qid: (help_text, help_) for qid, help_text, help_ in (await db.execute(
+        select(Question.id, Question.help_text, Question.help).where(
+            Question.id.in_([q.question_id for q in qs if q.question_id])))).all()} if qs else {}
     questions = []
     for q in qs:
         reqs = await svc.question_requirements(db, scope, q)
+        help_text, help_ = authored.get(q.question_id, (None, None))
         questions.append(QuestionState(
-            id=q.id, kind=q.kind, parent_id=q.parent_run_question_id, text=q.text, help_text=help_texts.get(q.question_id),
+            id=q.id, kind=q.kind, parent_id=q.parent_run_question_id, text=q.text, help_text=help_text,
             status=q.status, proposed_na=q.proposed_na, proposed_na_reason=q.proposed_na_reason,
-            requirement_keys=[scope.by_id[r].key for r in reqs], answer=answers.get(q.id)))
+            requirement_keys=[scope.by_id[r].key for r in reqs], answer=answers.get(q.id),
+            help=QuestionHelp(**help_) if help_ else None))
 
     ev_files = (await db.execute(select(Evidence).where(Evidence.run_id == run.id).order_by(Evidence.created_at))).scalars().all()
     names = {e.id: e.filename for e in ev_files}
@@ -115,7 +120,7 @@ async def workspace(run_id: uuid.UUID, run_domain_id: uuid.UUID, db: TenantDB, m
     current = await svc.current_question(db, rd)
     summary = await _domain_summary(db, run, rd, scope, evals, me)
     return Workspace(
-        run_id=run.id, run_status=run.status, domain=summary, current_question_id=current.id if current else None,
+        run_id=run.id, run_status=run.status, answer_mode=run.answer_mode, domain=summary, current_question_id=current.id if current else None,
         questions=questions, requirements=reqs_out,
         messages=[MessageOut(id=m.id, role=m.role, content=m.content, data=m.data, author=people.get(m.author_id), created_at=m.created_at) for m in msgs],
         evidence=[EvidenceOut(id=e.id, filename=e.filename, content_type=e.content_type, size_bytes=e.size_bytes, processing_status=e.processing_status,
@@ -157,6 +162,8 @@ async def _queue_cross(db: TenantDB, run: AssessmentRun, payloads: list[dict]) -
 
 async def _turn_inputs(db: TenantDB, me: AppUser, run_id: uuid.UUID, run_domain_id: uuid.UUID, body: MessageIn):
     run, rd = await _editable_domain(db, me, run_id, run_domain_id)
+    if run.answer_mode != "chat":
+        raise HTTPException(409, "This assessment is answered with question cards, not the chat")
     if not body.content.strip() and not body.evidence_ids:
         raise HTTPException(422, "Write a message or attach evidence")
     if reason := await guide.turn_block_reason(db, run, rd):

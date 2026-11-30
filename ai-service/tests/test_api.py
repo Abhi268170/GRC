@@ -10,6 +10,8 @@ from app import guide, main, provider, tasks
 
 AUTH = {"Authorization": "Bearer test-token"}
 USAGE = Usage(model="claude-sonnet-5-5", input_tokens=10, output_tokens=5, cost_usd=0.001)
+QUESTION = DomainQuestion(text="How do you manage access?", what="Who can get in.", why="People keep access.",
+                          how="Think of joiners and leavers.", documents=["Access review record"])
 DOMAIN = {"name": "Identity", "controls": [{"context": {"label": "IAM02"}, "requirements": [{"key": "R1", "statement": "Reviewed."}]}]}
 
 
@@ -35,12 +37,12 @@ def test_a_task_returns_the_output_and_what_it_used(client, monkeypatch):
 
     async def fake(**kwargs):
         seen.update(kwargs)
-        return DomainQuestion(text="How do you manage access?", help_text="- Access"), USAGE
+        return QUESTION, USAGE
 
     monkeypatch.setattr(provider, "structured", fake)
     response = client.post("/v1/questions/generate", json={"domain": DOMAIN}, headers=AUTH)
     assert response.status_code == 200
-    assert response.json() == {"output": {"text": "How do you manage access?", "help_text": "- Access"}, "usage": USAGE.model_dump()}
+    assert response.json() == {"output": QUESTION.model_dump(), "usage": USAGE.model_dump()}
     assert seen["system"] == tasks.GEN_SYSTEM and "Domain: Identity" in seen["content"] and "- R1: Reviewed." in seen["content"]
     assert response.headers["x-request-id"]
 

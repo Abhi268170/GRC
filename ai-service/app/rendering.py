@@ -53,13 +53,16 @@ def domain_requirements(domain: DomainScope, detail: str = "full", evidence_labe
 
 def company_profile(c: Company) -> str:
     """Three lines, as used at the top of prompts about one company."""
-    return f"Company: {c.name}\nIndustry: {c.industry or 'unknown'}\nEmployees: {c.employees or 'unknown'}"
+    text = f"Company: {c.name}\nIndustry: {c.industry or 'unknown'}\nEmployees: {c.employees or 'unknown'}"
+    if c.description:
+        text += f"\nWhat the company does: {c.description}"
+    return text
 
 
 def company_context(c: Company) -> str:
     text = company_profile(c)
     if c.context_summary:
-        text += f"\nContext from the pre-assessment intake: {c.context_summary}"
+        text += f"\nContext gathered before the assessment: {c.context_summary}"
     return text
 
 

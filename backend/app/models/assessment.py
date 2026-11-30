@@ -4,6 +4,7 @@ it references immutable domain/control versions and owns its ordered questions."
 import uuid
 
 from sqlalchemy import Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import JOB_STATUS, Base, CreatedMixin, IdMixin, TimestampMixin, one_of
@@ -25,6 +26,9 @@ class AssessmentVersion(IdMixin, VersionMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     generation_status: Mapped[str] = mapped_column(String(16), server_default="none", nullable=False)
+    # Kinds of records worth uploading before the assessment starts ("Backup policy", "Access review
+    # export", ...), shown on the documents card. Written when the assessment is built; null: none yet.
+    records: Mapped[list | None] = mapped_column(JSONB)
 
     __table_args__ = (
         *version_table_args("assessment_version", "assessment_id"),
@@ -63,7 +67,10 @@ class Question(IdMixin, TimestampMixin, Base):
         "assessment_version_domain.id", ondelete="CASCADE"
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    help_text: Mapped[str | None] = mapped_column(Text)
+    help_text: Mapped[str | None] = mapped_column(Text)  # the earlier single help text; `help` replaces it
+    # Help shown on the question's card, written when the assessment is built:
+    # {"what": str, "why": str, "how": str, "documents": [str]}.
+    help: Mapped[dict | None] = mapped_column(JSONB)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
     origin: Mapped[str] = mapped_column(String(32), nullable=False)
 

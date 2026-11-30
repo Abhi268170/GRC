@@ -47,6 +47,7 @@ class Company(BaseModel):
     name: str
     industry: str | None = None
     employees: str | None = None
+    description: str | None = None  # what the company does, from its confirmed profile
     # Summary written from the pre-assessment intake, when there is one.
     context_summary: str | None = None
 

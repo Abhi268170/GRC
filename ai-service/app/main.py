@@ -15,6 +15,8 @@ from typing import Annotated
 from ai_contracts import (
     ERROR_BAD_REQUEST,
     ERROR_UNAUTHORIZED,
+    CardRateIn,
+    CardRating,
     CrossAnalysisIn,
     CrossResult,
     DomainQuestion,
@@ -33,6 +35,8 @@ from ai_contracts import (
     NogaRanking,
     ParsedFramework,
     ParseFrameworkIn,
+    RecordList,
+    RecordsIn,
     ResultsIn,
     TagQuestionIn,
     Tags,
@@ -46,7 +50,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app import guide, logs, provider, tasks
+from app import cards, guide, logs, provider, tasks
 from app.config import get_settings
 
 log = logging.getLogger("ai-service")
@@ -161,6 +165,8 @@ task("/evidence/digest", EvidenceDigestIn, EvidenceDigest, tasks.evidence_digest
 task("/cross-analysis", CrossAnalysisIn, CrossResult, tasks.cross_analysis)
 task("/results/narrative", ResultsIn, Narrative, tasks.results_narrative)
 task("/noga/classify", NogaClassifyIn, NogaRanking, tasks.classify_noga)
+task("/card/rate", CardRateIn, CardRating, cards.card_rate)
+task("/assessment/records", RecordsIn, RecordList, tasks.assessment_records)
 
 
 @v1.post("/guide/system", response_model=GuideSystemOut)

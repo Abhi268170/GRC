@@ -26,39 +26,63 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
-import type { AssessmentVersionDetail, BuilderDomain, BuilderQuestion } from "@/lib/types";
+import type { AssessmentVersionDetail, BuilderDomain, BuilderQuestion, QuestionHelp } from "@/lib/types";
 import { RichText } from "@/components/runs/rich-text";
 import { MandatoryBadge } from "@/components/runs/badges";
 
 type Req = { id: string; code: string; statement: string; mandatory: boolean | null; control: string };
 type QuestionDialog = { mode: "add"; domain: BuilderDomain } | { mode: "edit"; question: BuilderQuestion } | null;
 
-function QuestionEditor({ state, onClose, onSave, busy }: {
-  state: QuestionDialog; onClose: () => void; onSave: (text: string, help: string) => void; busy: boolean;
+/** What the question editor saves: the question and the help under its four labels. */
+type QuestionDraft = { text: string; help: QuestionHelp };
+
+function QuestionEditor({ state, onClose, onSave, onWrite, busy, writing }: {
+  state: QuestionDialog; onClose: () => void; onSave: (draft: QuestionDraft) => void;
+  onWrite: () => void; busy: boolean; writing: boolean;
 }) {
   const q = state?.mode === "edit" ? state.question : null;
   const [text, setText] = useState(q?.text ?? "");
-  const [help, setHelp] = useState(q?.help_text ?? "");
+  const [what, setWhat] = useState(q?.help?.what ?? "");
+  const [why, setWhy] = useState(q?.help?.why ?? "");
+  const [how, setHow] = useState(q?.help?.how ?? "");
+  const [documents, setDocuments] = useState((q?.help?.documents ?? []).join("\n"));
+  const draft = (): QuestionDraft => ({
+    text,
+    help: { what, why, how, documents: documents.split("\n").map((d) => d.trim()).filter(Boolean) },
+  });
   return (
     <Dialog open={!!state} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{q ? "Edit question" : `Add a question to ${state?.mode === "add" ? state.domain.name : ""}`}</DialogTitle>
           <DialogDescription>
-            The AI {q ? "re-checks" : "works out"} which requirements this question covers when you save.
+            The question and its help are what a company sees on the question's card. Its one answer is rated against every requirement the question covers.
+            The AI {q ? "re-checks" : "works out"} which requirements the question covers when you change its wording.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4">
-          <Field label="Question" htmlFor="qtext"><Textarea id="qtext" rows={4} value={text} onChange={(e) => setText(e.target.value)} /></Field>
-          <Field label="Help text" htmlFor="qhelp" hint="What a complete answer covers and what evidence helps.">
-            <Textarea id="qhelp" rows={2} value={help} onChange={(e) => setHelp(e.target.value)} />
+        <div className="max-h-[62vh] space-y-4 overflow-y-auto pr-1">
+          <Field label="Question" htmlFor="qtext"><Textarea id="qtext" rows={3} value={text} onChange={(e) => setText(e.target.value)} /></Field>
+          <Field label="What this is about" htmlFor="qwhat" hint="One sentence, always shown under the question.">
+            <Textarea id="qwhat" rows={2} maxLength={1000} value={what} onChange={(e) => setWhat(e.target.value)} />
+          </Field>
+          <Field label="Why it matters" htmlFor="qwhy"><Textarea id="qwhy" rows={2} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} /></Field>
+          <Field label="How to answer" htmlFor="qhow" hint="What a good answer covers. The answer is all the AI has to rate from."><Textarea id="qhow" rows={3} maxLength={2000} value={how} onChange={(e) => setHow(e.target.value)} /></Field>
+          <Field label="Documents to upload" htmlFor="qdocs" hint="One per line. Shown next to the upload button.">
+            <Textarea id="qdocs" rows={3} value={documents} onChange={(e) => setDocuments(e.target.value)} />
           </Field>
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => onSave(text, help)} disabled={text.trim().length < 5 || busy}>
-            {busy && <Loader2 className="animate-spin" />} Save
-          </Button>
+        <DialogFooter className="sm:justify-between">
+          {q ? (
+            <Button variant="outline" onClick={onWrite} disabled={busy || writing} title="Replaces the four help texts with a new draft. The question keeps its wording.">
+              {writing && <Loader2 className="animate-spin" />} Write help with AI
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={onClose}>Cancel</Button>
+            <Button onClick={() => onSave(draft())} disabled={text.trim().length < 5 || busy || writing}>
+              {busy && <Loader2 className="animate-spin" />} Save
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -118,6 +142,55 @@ function DetailsEditor({ open, detail, onClose }: { open: boolean; detail: Asses
   );
 }
 
+/** The kinds of records the documents card asks for before a run starts. */
+function RecordsCard({ detail, canEdit }: { detail: AssessmentVersionDetail; canEdit: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const invalidate = [["assessment-version", detail.id]];
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const save = useAction(() => api(`/assessments/versions/${detail.id}`, {
+    method: "PUT", body: { title: detail.title, description: detail.description, records: lines },
+  }), { invalidate, success: "Saved", onSuccess: () => setEditing(false) });
+  const write = useAction(() => api(`/assessments/versions/${detail.id}/records`, { method: "POST" }), { invalidate, success: "Records written" });
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Records to ask for</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">Shown before a run starts, when people upload up to five documents for the AI to rate the requirements in advance.</p>
+        {detail.records.length > 0 ? (
+          <ul className="flex flex-wrap gap-1.5">
+            {detail.records.map((r) => <li key={r} className="rounded-md bg-muted px-2.5 py-1 text-xs">{r}</li>)}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">None written yet. Runs then list the evidence the requirements name most often.</p>
+        )}
+        {canEdit && (
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => { setText(detail.records.join("\n")); setEditing(true); }}><Pencil /> Edit</Button>
+            <Button variant="outline" size="sm" onClick={() => write.mutate(undefined)} disabled={write.isPending}
+              title="Replaces the list with a new one written from the evidence the requirements name.">
+              {write.isPending && <Loader2 className="animate-spin" />} Write with AI
+            </Button>
+          </div>
+        )}
+      </CardContent>
+      <Dialog open={editing} onOpenChange={(o) => !o && setEditing(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Records to ask for</DialogTitle>
+            <DialogDescription>One per line, up to 8, a few words each, most useful first.</DialogDescription>
+          </DialogHeader>
+          <Textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={"Information security policy\nBackup and restore test log"} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button onClick={() => save.mutate(undefined)} disabled={save.isPending || lines.length > 8 || lines.some((l) => l.length > 80)}>Save</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
+
 function ControlsEditor({ open, detail, onClose }: { open: boolean; detail: AssessmentVersionDetail; onClose: () => void }) {
   const [picked, setPicked] = useState(new Set(detail.domains.flatMap((d) => d.controls.map((c) => c.control_id))));
   const save = useAction(() => api(`/assessments/versions/${detail.id}/controls`, { method: "PUT", body: { control_ids: [...picked] } }), {
@@ -158,10 +231,15 @@ export default function BuilderPage() {
   const invalidate = [["assessment-version", versionId], ["assessments"]];
   const setData = (d: AssessmentVersionDetail) => detail.refetch().then(() => d);
   const generate = useAction((mode: "all" | "uncovered") => api(`/assessments/versions/${versionId}/generate`, { body: { mode } }), { invalidate });
-  const saveQuestion = useAction(({ text, help }: { text: string; help: string }) => {
-    if (questionDialog?.mode === "edit") return api<AssessmentVersionDetail>(`/assessments/questions/${questionDialog.question.id}`, { method: "PUT", body: { text, help_text: help || null } });
-    return api<AssessmentVersionDetail>(`/assessments/versions/${versionId}/questions`, { body: { assessment_version_domain_id: (questionDialog as { domain: BuilderDomain }).domain.id, text, help_text: help || null } });
+  const saveQuestion = useAction(({ text, help }: QuestionDraft) => {
+    if (questionDialog?.mode === "edit") {
+      return api<AssessmentVersionDetail>(`/assessments/questions/${questionDialog.question.id}`, {
+        method: "PUT", body: { text, help_text: questionDialog.question.help_text, help } });
+    }
+    return api<AssessmentVersionDetail>(`/assessments/versions/${versionId}/questions`, { body: { assessment_version_domain_id: (questionDialog as { domain: BuilderDomain }).domain.id, text, help } });
   }, { invalidate, success: "Question saved", onSuccess: () => setQuestionDialog(null) });
+  const writeCard = useAction((id: string) => api<AssessmentVersionDetail>(`/assessments/questions/${id}/help`, { method: "POST" }), {
+    invalidate, success: "Help written. Open the question to check it.", onSuccess: () => setQuestionDialog(null) });
   const saveTags = useAction((ids: string[]) => api(`/assessments/questions/${tagging!.id}/requirements`, { method: "PUT", body: { requirement_version_ids: ids } }), {
     invalidate, onSuccess: () => setTagging(null),
   });
@@ -318,7 +396,15 @@ export default function BuilderPage() {
                       <span className="w-5 shrink-0 pt-0.5 text-right text-xs text-muted-foreground">{qi + 1}</span>
                       <div className="min-w-0 flex-1 space-y-2">
                         <p className="text-sm leading-relaxed">{q.text}</p>
-                        {q.help_text && <div className="text-xs text-muted-foreground"><RichText text={q.help_text} /></div>}
+                        {q.help ? (
+                          <dl className="grid gap-x-3 gap-y-1 text-xs text-muted-foreground sm:grid-cols-[8.5rem_1fr]">
+                            {([["What this is about", q.help.what], ["Why it matters", q.help.why], ["How to answer", q.help.how],
+                              ["Documents to upload", q.help.documents.join(" · ")]] as const).filter(([, v]) => v).map(([label, v]) => (
+                              <div key={label} className="contents"><dt className="text-foreground/70">{label}</dt><dd>{v}</dd></div>
+                            ))}
+                          </dl>
+                        ) : q.help_text ? <div className="text-xs text-muted-foreground"><RichText text={q.help_text} /></div>
+                          : <p className="text-xs text-warning">No help yet. Edit the question to add it.</p>}
                         <div className="flex flex-wrap items-center gap-1.5">
                           {q.requirement_ids.map((rid) => {
                             const r = requirements.get(rid);
@@ -400,6 +486,7 @@ export default function BuilderPage() {
               )}
             </CardContent>
           </Card>
+          <RecordsCard detail={d} canEdit={canEdit} />
           {d.other_versions.length > 0 && (
             <Card>
               <CardHeader><CardTitle className="text-sm">Other versions</CardTitle></CardHeader>
@@ -418,7 +505,8 @@ export default function BuilderPage() {
 
       {questionDialog && (
         <QuestionEditor key={questionDialog.mode === "edit" ? questionDialog.question.id : questionDialog.domain.id} state={questionDialog}
-          onClose={() => setQuestionDialog(null)} busy={saveQuestion.isPending} onSave={(text, help) => saveQuestion.mutate({ text, help })} />
+          onClose={() => setQuestionDialog(null)} busy={saveQuestion.isPending} onSave={(draft) => saveQuestion.mutate(draft)}
+          writing={writeCard.isPending} onWrite={() => questionDialog.mode === "edit" && writeCard.mutate(questionDialog.question.id)} />
       )}
       {tagging && (
         <TagEditor key={tagging.id} question={tagging} onClose={() => setTagging(null)} busy={saveTags.isPending} onSave={(ids) => saveTags.mutate(ids)}

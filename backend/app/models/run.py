@@ -23,6 +23,9 @@ from app.models.common import fk, ts
 RUN_STATUS = ("intake", "in_progress", "generating_outputs", "in_review", "changes_requested", "approved")
 
 
+ANSWER_MODES = ("cards", "chat")
+
+
 class AssessmentRun(IdMixin, TimestampMixin, Base):
     __tablename__ = "assessment_run"
 
@@ -35,8 +38,11 @@ class AssessmentRun(IdMixin, TimestampMixin, Base):
     approved_by: Mapped[uuid.UUID | None] = fk("app_user.id", nullable=True)
     approved_at: Mapped[datetime | None] = ts()
     intake_summary: Mapped[dict | None] = mapped_column(JSONB)
+    # How domain questions are answered: "cards" (one written answer, rated in one pass) or
+    # "chat" (a conversation with the AI guide and its follow-up questions). Chosen at the start.
+    answer_mode: Mapped[str] = mapped_column(String(16), server_default="cards", nullable=False)
 
-    __table_args__ = (one_of("status", RUN_STATUS),)
+    __table_args__ = (one_of("status", RUN_STATUS), one_of("answer_mode", ANSWER_MODES))
 
 
 class RunDomain(IdMixin, TimestampMixin, Base):

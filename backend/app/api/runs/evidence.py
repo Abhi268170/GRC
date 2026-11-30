@@ -14,11 +14,12 @@ from app.models import (
     Evidence,
     RunDomain,
 )
+from app.services import intake
 from app.services import runs as svc
 from app.core.uploads import clean_filename, content_disposition, read_limited
 from app.services.documents import ALLOWED, IMAGES, PDF, guess_type, looks_like
 from app.api.runs.schemas import EvidenceOut
-from app.api.runs.views import _ai_paused
+from app.api.runs.views import _ai_paused, evidence_out
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -28,10 +29,19 @@ MAX_EVIDENCE = 25 * 1024 * 1024
 @router.post("/{run_id}/evidence", response_model=EvidenceOut, status_code=201)
 async def upload_evidence(run_id: uuid.UUID, db: TenantDB, me: TenantMember, file: UploadFile = File(...)) -> EvidenceOut:
     run = await svc.get_run(db, me, run_id)
-    svc.require_editable(run)
-    domains = (await db.execute(select(RunDomain).where(RunDomain.run_id == run.id))).scalars().all()
-    if not any(svc.can_work_on(me, run, rd) for rd in domains):
-        raise HTTPException(403, "Every domain of this assessment is assigned to someone else")
+    if run.status == "intake":  # the documents card, before the start
+        if not svc.can_review(me, run):
+            raise HTTPException(403, "Only the person who started this assessment or an admin can add documents now")
+        if (run.intake_summary or {}).get("status") not in ("documents", "ready"):
+            raise HTTPException(409, "The assessment is being prepared. Add more documents once it has started.")
+        if len(await intake.documents(db, run)) >= intake.MAX_DOCUMENTS:
+            raise HTTPException(409, f"Up to {intake.MAX_DOCUMENTS} documents can be added before the start. "
+                                "You can attach more in the domains.")
+    else:
+        svc.require_editable(run)
+        domains = (await db.execute(select(RunDomain).where(RunDomain.run_id == run.id))).scalars().all()
+        if not any(svc.can_work_on(me, run, rd) for rd in domains):
+            raise HTTPException(403, "Every domain of this assessment is assigned to someone else")
     if await _ai_paused(db, run):
         raise HTTPException(409, "AI assistance for this assessment has reached its limit, so new evidence can't be read")
     filename = clean_filename(file.filename, "evidence")
@@ -58,8 +68,7 @@ async def upload_evidence(run_id: uuid.UUID, db: TenantDB, me: TenantMember, fil
         await enqueue(db, type="process_evidence", ref_type="evidence", ref_id=ev.id)
     else:
         await db.commit()
-    return EvidenceOut(id=ev.id, filename=ev.filename, content_type=ev.content_type, size_bytes=ev.size_bytes,
-                       processing_status=ev.processing_status, summary=ev.summary, uploaded_by=ev.uploaded_by, created_at=ev.created_at)
+    return evidence_out(ev)
 
 @router.get("/{run_id}/evidence/{evidence_id}/file")
 async def download_evidence(run_id: uuid.UUID, evidence_id: uuid.UUID, db: TenantDB, me: TenantMember) -> RawResponse:

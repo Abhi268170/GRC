@@ -4,6 +4,8 @@ import re
 import uuid
 from datetime import datetime
 
+from typing import Annotated
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
@@ -63,6 +65,8 @@ class AssessmentCreate(BaseModel):
 class VersionEdit(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     description: str | None = None
+    # Kinds of records shown on the documents card before a run starts; None leaves them unchanged.
+    records: list[Annotated[str, Field(max_length=80)]] | None = Field(default=None, max_length=question_gen.MAX_RECORDS)
 
 
 class ControlsEdit(BaseModel):
@@ -73,15 +77,32 @@ class GenerateIn(BaseModel):
     mode: str = Field(default="all", pattern="^(all|uncovered)$")
 
 
+class QuestionHelp(BaseModel):
+    """The help shown on a question's card, under its four labels."""
+
+    what: str = Field(default="", max_length=1000)    # What this is about
+    why: str = Field(default="", max_length=1000)     # Why it matters
+    how: str = Field(default="", max_length=2000)     # How to answer
+    documents: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=12)  # Documents to upload
+
+    def stored(self) -> dict | None:
+        """As kept on the question; None when every label is empty."""
+        cleaned = {"what": self.what.strip(), "why": self.why.strip(), "how": self.how.strip(),
+                   "documents": [d.strip() for d in self.documents if d.strip()]}
+        return cleaned if any(cleaned.values()) else None
+
+
 class QuestionIn(BaseModel):
     assessment_version_domain_id: uuid.UUID
     text: str = Field(min_length=5)
     help_text: str | None = None
+    help: QuestionHelp | None = None
 
 
 class QuestionEdit(BaseModel):
     text: str = Field(min_length=5)
     help_text: str | None = None
+    help: QuestionHelp | None = None
 
 
 class TagsEdit(BaseModel):
@@ -113,6 +134,7 @@ class QuestionOut(BaseModel):
     id: uuid.UUID
     text: str
     help_text: str | None
+    help: QuestionHelp | None
     sort_order: int
     origin: str
     requirement_ids: list[uuid.UUID]
@@ -159,6 +181,7 @@ class VersionDetail(BaseModel):
     description: str | None
     generation_status: str
     published_at: datetime | None
+    records: list[str]  # kinds of records shown on the documents card before a run starts
     domains: list[DomainOut]
     coverage: Coverage
     latest_job: JobOut | None
@@ -350,14 +373,15 @@ async def get_version(version_id: uuid.UUID, db: ControlDB, _: SuperAdmin) -> Ve
     return VersionDetail(
         id=av.id, assessment_id=a.id, code=a.code, version=av.version, status=av.status, title=av.title,
         description=av.description, generation_status=av.generation_status, published_at=av.published_at,
+        records=av.records or [],
         domains=[
             DomainOut(
                 id=avd.id, domain_id=dv.domain_id, name=dv.name, sort_order=avd.sort_order,
                 controls=[ControlOut(control_id=cv.control_id, control_version_id=cv.id, code=code, title=cv.title,
                                      version=cv.version, requirements=reqs_by_cv.get(cv.id, []))
                           for avc, cv, code in controls if avc.assessment_version_domain_id == avd.id],
-                questions=[QuestionOut(id=q.id, text=q.text, help_text=q.help_text, sort_order=q.sort_order,
-                                       origin=q.origin, requirement_ids=tags_by_q.get(q.id, []))
+                questions=[QuestionOut(id=q.id, text=q.text, help_text=q.help_text, help=QuestionHelp(**q.help) if q.help else None,
+                                       sort_order=q.sort_order, origin=q.origin, requirement_ids=tags_by_q.get(q.id, []))
                            for q in questions if q.assessment_version_domain_id == avd.id],
             )
             for avd, dv in domains
@@ -374,6 +398,8 @@ async def get_version(version_id: uuid.UUID, db: ControlDB, _: SuperAdmin) -> Ve
 async def edit_version(version_id: uuid.UUID, body: VersionEdit, db: ControlDB, user: SuperAdmin) -> VersionDetail:
     av = await _draft(db, version_id)
     av.title, av.description = body.title, body.description
+    if body.records is not None:
+        av.records = question_gen.clean_records(body.records)
     await db.commit()
     return await get_version(version_id, db, user)
 
@@ -451,7 +477,8 @@ async def add_question(version_id: uuid.UUID, body: QuestionIn, db: ControlDB, u
     order = (await db.execute(select(func.coalesce(func.max(Question.sort_order) + 1, 0))
                               .where(Question.assessment_version_domain_id == avd.id))).scalar()
     q = Question(assessment_version_id=av.id, assessment_version_domain_id=avd.id, text=body.text.strip(),
-                 help_text=(body.help_text or "").strip() or None, sort_order=order, origin="manual")
+                 help_text=(body.help_text or "").strip() or None, help=body.help.stored() if body.help else None,
+                 sort_order=order, origin="manual")
     db.add(q)
     await db.flush()
     await _retag(db, q)
@@ -484,10 +511,38 @@ async def edit_question(question_id: uuid.UUID, body: QuestionEdit, db: ControlD
     q = await _question_in_draft(db, question_id)
     changed = q.text.strip() != body.text.strip()
     q.text, q.help_text = body.text.strip(), (body.help_text or "").strip() or None
+    if body.help is not None:
+        q.help = body.help.stored()
     if changed:
         if q.origin == "ai_generated":
             q.origin = "ai_generated_edited"
         await _retag(db, q)
+    await db.commit()
+    return await get_version(q.assessment_version_id, db, user)
+
+
+@router.post("/versions/{version_id}/records", response_model=VersionDetail)
+async def write_records(version_id: uuid.UUID, db: ControlDB, user: SuperAdmin) -> VersionDetail:
+    """Have the AI write the kinds of records shown on the documents card, replacing the current list."""
+    av = await _draft(db, version_id)
+    try:
+        await question_gen.write_records(db, av)
+    except ai.AIError as e:
+        await db.rollback()
+        raise HTTPException(502, str(e)) from e
+    await db.commit()
+    return await get_version(version_id, db, user)
+
+
+@router.post("/questions/{question_id}/help", response_model=VersionDetail)
+async def write_question_help(question_id: uuid.UUID, db: ControlDB, user: SuperAdmin) -> VersionDetail:
+    """Have the AI write the help for a question (what, why, how to answer, documents), keeping the question's wording."""
+    q = await _question_in_draft(db, question_id)
+    try:
+        await question_gen.write_help(db, q)
+    except ai.AIError as e:
+        await db.rollback()
+        raise HTTPException(502, str(e)) from e
     await db.commit()
     return await get_version(q.assessment_version_id, db, user)
 
@@ -563,7 +618,7 @@ async def new_draft(assessment_id: uuid.UUID, db: ControlDB, user: SuperAdmin) -
     if current is None:
         raise HTTPException(404, "Assessment not found")
     draft = AssessmentVersion(assessment_id=assessment_id, status="draft", title=current.title,
-                              description=current.description, generation_status="done",
+                              description=current.description, generation_status="done", records=current.records,
                               version=await v.next_version_number(db, AssessmentVersion, "assessment_id", assessment_id))
     db.add(draft)
     await db.flush()
@@ -601,7 +656,7 @@ async def new_draft(assessment_id: uuid.UUID, db: ControlDB, user: SuperAdmin) -
         if domain_id not in new_avd:
             continue
         copy = Question(assessment_version_id=draft.id, assessment_version_domain_id=new_avd[domain_id], text=q.text,
-                        help_text=q.help_text, sort_order=q.sort_order, origin=q.origin)
+                        help_text=q.help_text, help=q.help, sort_order=q.sort_order, origin=q.origin)
         db.add(copy)
         await db.flush()
         old_tags = (await db.execute(

@@ -14,17 +14,19 @@ from app.models import (
     AppUser,
     AssessmentRun,
     AssessmentVersion,
+    Evidence,
     Report,
     ReviewComment,
     Risk,
     RunDomain,
     Tenant,
 )
-from app.services import ai, export, jobs, snapshot
+from app.core.storage import adelete_object
+from app.services import ai, export, intake, jobs, snapshot
 from app.services import runs as svc
 from app.core.uploads import content_disposition
-from app.api.runs.schemas import AssignIn, ChangesIn, IntakeIn, Results, RunDetail, RunSummary, StartIn
-from app.api.runs.views import _ai_paused, _domain_summary, _latest_job, _notify, _require_reviewer, _reviewers, _summary, action_out, risk_out
+from app.api.runs.schemas import AssignIn, ChangesIn, DocumentsIn, IntakeIn, Results, RunDetail, RunSummary, StartIn
+from app.api.runs.views import evidence_out, _ai_paused, _domain_summary, _latest_job, _notify, _require_reviewer, _reviewers, _summary, action_out, risk_out
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -53,8 +55,9 @@ async def start_run(body: StartIn, db: TenantDB, control: ControlDB, me: TenantM
     await snapshot.copy_assessment_version(control, db, published.id)
     version = await db.get(AssessmentVersion, published.id)
     run = await svc.create_run(db, me, version)
-    run.intake_summary = {"status": "generating"}
-    await enqueue(db, type="generate_intake", ref_type="assessment_run", ref_id=run.id)
+    run.answer_mode = body.answer_mode
+    run.intake_summary = {"status": "documents"}  # the documents card comes first (services/intake.py)
+    await db.commit()
     return await _summary(db, run)
 
 @router.get("/{run_id}", response_model=RunDetail)
@@ -77,7 +80,49 @@ async def get_run(run_id: uuid.UUID, db: TenantDB, me: TenantMember) -> RunDetai
         domains=[await _domain_summary(db, run, rd, scope, evals, me) for rd in rds],
         can_review=svc.can_review(me, run), is_admin=me.platform_role == "tenant_admin",
         ai_paused=await _ai_paused(db, run),
+        records=await intake.records_for(db, run) if run.status == "intake" else [],
+        documents=[evidence_out(ev) for ev in await intake.documents(db, run)] if run.status == "intake" else [],
     )
+
+@router.post("/{run_id}/intake/documents", response_model=RunDetail)
+async def submit_documents(run_id: uuid.UUID, body: DocumentsIn, db: TenantDB, me: TenantMember) -> RunDetail:
+    """Start from the documents card: tailor the questions and rate the documents against every
+    requirement, in the background. With no documents, only the tailoring runs."""
+    run = await svc.get_run(db, me, run_id, lock=True)
+    _require_reviewer(me, run, "start the assessment")
+    if run.status != "intake" or (run.intake_summary or {}).get("status") not in ("documents", "ready"):
+        raise HTTPException(409, "The assessment has already been started")
+    ids = list(dict.fromkeys(body.evidence_ids))
+    for eid in ids:
+        ev = await db.get(Evidence, eid)
+        if ev is None or ev.run_id != run.id:
+            raise HTTPException(422, "Unknown document")
+        if ev.processing_status in ("pending", "processing"):
+            raise HTTPException(409, f"{ev.filename} is still being read. Wait a moment and try again.")
+        if ev.processing_status == "failed":
+            raise HTTPException(409, f"{ev.filename} couldn't be read. Remove it or upload it again.")
+    if ids and await ai.over_budget(db, run.id):
+        raise HTTPException(409, "AI assistance for this assessment has reached its limit. Continue without documents.")
+    run.intake_summary = {**(run.intake_summary or {}), "document_ids": [str(i) for i in ids], "status": "tailoring"}
+    await enqueue(db, type="tailor_questions", ref_type="assessment_run", ref_id=run.id)
+    return await get_run(run_id, db, me)
+
+@router.delete("/{run_id}/intake/documents/{evidence_id}", response_model=RunDetail)
+async def remove_document(run_id: uuid.UUID, evidence_id: uuid.UUID, db: TenantDB, me: TenantMember) -> RunDetail:
+    """Take a document off the documents card before the start."""
+    run = await svc.get_run(db, me, run_id, lock=True)
+    _require_reviewer(me, run, "change the documents")
+    if run.status != "intake" or (run.intake_summary or {}).get("status") not in ("documents", "ready"):
+        raise HTTPException(409, "The assessment has already been started")
+    ev = await db.get(Evidence, evidence_id)
+    if ev is None or ev.run_id != run.id:
+        raise HTTPException(404, "Document not found")
+    key = ev.storage_key
+    await db.delete(ev)
+    await db.commit()
+    if key:
+        await adelete_object(key)
+    return await get_run(run_id, db, me)
 
 @router.post("/{run_id}/intake", response_model=RunDetail)
 async def submit_intake(run_id: uuid.UUID, body: IntakeIn, db: TenantDB, me: TenantMember) -> RunDetail:

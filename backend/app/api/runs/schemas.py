@@ -2,12 +2,13 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 
 class StartIn(BaseModel):
     assessment_version_id: uuid.UUID
+    answer_mode: Literal["cards", "chat"] = "cards"
 
 class Person(BaseModel):
     id: uuid.UUID
@@ -40,6 +41,7 @@ class RunSummary(BaseModel):
     domains_total: int
     domains_completed: int
     score: float | None
+    answer_mode: str  # "cards" or "chat"
 
 class RunDetail(RunSummary):
     assessment_description: str | None
@@ -51,6 +53,12 @@ class RunDetail(RunSummary):
     can_review: bool
     is_admin: bool
     ai_paused: bool  # the run's AI budget is used up; finish by rating manually
+    records: list[str]  # kinds of records to upload before the start (the documents card)
+    documents: list["EvidenceOut"]  # during the intake: the documents uploaded on that card
+
+class DocumentsIn(BaseModel):
+    """The documents uploaded on the documents card before the start; empty to start without any."""
+    evidence_ids: list[uuid.UUID] = Field(default=[], max_length=5)
 
 class IntakeIn(BaseModel):
     answers: dict[Annotated[str, Field(max_length=16)], Annotated[str, Field(max_length=2000)]] = Field(max_length=20)
@@ -61,6 +69,19 @@ class AssignIn(BaseModel):
 class MessageIn(BaseModel):
     content: str = Field(default="", max_length=4000)
     evidence_ids: list[uuid.UUID] = Field(default=[], max_length=20)
+
+class CardIn(BaseModel):
+    """The open card as the person filled it in."""
+    question_id: uuid.UUID
+    text: str = Field(default="", max_length=8000)
+    evidence_ids: list[uuid.UUID] = Field(default=[], max_length=20)
+
+class QuestionHelp(BaseModel):
+    """Help written when the assessment was built, shown on the question's card."""
+    what: str = ""
+    why: str = ""
+    how: str = ""
+    documents: list[str] = []
 
 class NaIn(BaseModel):
     reason: str = Field(min_length=3, max_length=2000)
@@ -125,6 +146,7 @@ class QuestionState(BaseModel):
     proposed_na_reason: str | None
     requirement_keys: list[str]
     answer: str | None
+    help: QuestionHelp | None  # None: the assessment has only the earlier help text
 
 class MessageOut(BaseModel):
     id: uuid.UUID
@@ -137,6 +159,7 @@ class MessageOut(BaseModel):
 class Workspace(BaseModel):
     run_id: uuid.UUID
     run_status: str
+    answer_mode: str  # "cards" or "chat"
     domain: DomainSummary
     current_question_id: uuid.UUID | None
     questions: list[QuestionState]

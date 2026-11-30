@@ -33,11 +33,13 @@ function NaDialog({ question, onClose, onConfirm, busy }: { question: QuestionSt
 }
 
 function QuestionCard({ q, current, editable, onNa }: { q: QuestionState; current: boolean; editable: boolean; onNa: () => void }) {
+  // Questions written for the cards carry their help in parts; the chat shows what the question covers and how to answer.
+  const help = q.help_text || [q.help?.what, q.help?.how].filter(Boolean).join("\n\n");
   return (
     <div className={`rounded-3xl p-5 animate-in fade-in-0 slide-in-from-bottom-2 duration-300 ease-smooth ${current ? "glass-brand text-black" : "bg-muted"}`}>
       <p className={`mb-2 flex items-center gap-1.5 text-xs ${current ? "text-black/70" : "text-muted-foreground"}`}>{q.kind === "follow_up" ? "Follow-up" : "Question"}</p>
       <p className={`leading-relaxed ${q.kind === "base" ? "text-lg" : "text-[15px]"}`}>{q.text}</p>
-      {q.help_text && q.kind === "base" && <div className={`mt-3 text-xs ${current ? "text-black/70" : "text-muted-foreground"}`}><RichText text={q.help_text} /></div>}
+      {help && q.kind === "base" && <div className={`mt-3 text-xs ${current ? "text-black/70" : "text-muted-foreground"}`}><RichText text={help} /></div>}
       {current && q.proposed_na && (
         <div className="mt-3 rounded-2xl bg-white/60 px-3 py-2 text-xs">
           <span className="font-medium">This may not apply to you:</span> {q.proposed_na_reason}

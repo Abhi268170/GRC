@@ -6,6 +6,7 @@ requirement_version ids exactly. The prompts live in the AI service; this module
 data, sends it, and saves the results."""
 
 import asyncio
+import logging
 import uuid
 from dataclasses import dataclass, field
 
@@ -28,6 +29,8 @@ from app.models import (
     RequirementVersion,
 )
 from app.services import ai
+
+log = logging.getLogger("question_gen")
 
 
 @dataclass
@@ -177,9 +180,51 @@ async def covered_requirement_ids(db: AsyncSession, version_id: uuid.UUID) -> se
     )).scalars())
 
 
-async def _generate_for(scope: DomainScope) -> contracts.DomainQuestion:
-    return await ai.call("/questions/generate", contracts.GenerateQuestionIn(domain=scope.contract()),
+async def _generate_for(scope: DomainScope, existing_question: str | None = None) -> contracts.DomainQuestion:
+    return await ai.call("/questions/generate",
+                         contracts.GenerateQuestionIn(domain=scope.contract(), existing_question=existing_question),
                          contracts.DomainQuestion, ai.UsageTag("question_generation"))
+
+
+def card_help(q: contracts.DomainQuestion) -> dict:
+    """The help shown on the question's card, as it is stored on the question."""
+    return {"what": q.what.strip(), "why": q.why.strip(), "how": q.how.strip(),
+            "documents": [d.strip() for d in q.documents if d.strip()]}
+
+
+async def write_help(db: AsyncSession, question: Question) -> None:
+    """Write the help for a question that is already written, keeping its wording."""
+    scope = next((s for s in await load_scopes(db, question.assessment_version_id)
+                  if s.avd_id == question.assessment_version_domain_id), None)
+    if scope is None:
+        return
+    question.help = card_help(await _generate_for(scope, existing_question=question.text))
+    await db.flush()
+
+
+MAX_RECORDS = 8
+
+
+def clean_records(records: list[str]) -> list[str]:
+    """Trimmed, without blanks or repeats (ignoring case), at most MAX_RECORDS."""
+    seen, out = set(), []
+    for r in records:
+        r = " ".join(r.split())[:80]
+        if r and r.lower() not in seen:
+            seen.add(r.lower())
+            out.append(r)
+    return out[:MAX_RECORDS]
+
+
+async def write_records(db: AsyncSession, version: AssessmentVersion) -> None:
+    """Have the AI write the kinds of records shown on the documents card before a run starts."""
+    scopes = await load_scopes(db, version.id)
+    if not scopes:
+        return
+    result = await ai.call("/assessment/records", contracts.RecordsIn(domains=[s.contract() for s in scopes]),
+                           contracts.RecordList, ai.UsageTag("record_list"))
+    version.records = clean_records(result.records)
+    await db.flush()
 
 
 async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -> dict:
@@ -207,7 +252,7 @@ async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -
         existing = (await db.execute(select(Question).where(Question.assessment_version_domain_id == scope.avd_id)
                                      .order_by(Question.sort_order).limit(1))).scalar_one_or_none()
         row = existing or Question(assessment_version_id=version_id, assessment_version_domain_id=scope.avd_id, sort_order=0)
-        row.text, row.help_text, row.origin = q.text.strip(), q.help_text.strip(), "ai_generated"
+        row.text, row.help_text, row.help, row.origin = q.text.strip(), None, card_help(q), "ai_generated"
         if existing is None:
             db.add(row)
         await db.flush()
@@ -215,6 +260,11 @@ async def generate(db: AsyncSession, version_id: uuid.UUID, mode: str = "all") -
         for r in scope.requirements:  # the domain question covers the whole domain by construction
             db.add(QuestionRequirement(question_id=row.id, requirement_version_id=r.id, source="ai"))
     await db.flush()
+    if mode == "all" or not version.records:
+        try:
+            await write_records(db, version)
+        except ai.AIError as e:  # the questions matter more; the records can be written again from the builder
+            log.warning("records for %s not written: %s", version_id, e)
     return {"domains_written": len(work)}
 
 

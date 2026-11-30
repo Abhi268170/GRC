@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Layers, Loader2, MessageSquareText } from "lucide-react";
+import { ArrowRight, Layers, LayoutList, Loader2, MessageSquareText, MessagesSquare } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { useAction, useMe } from "@/lib/hooks";
-import type { CatalogItem, Me, RunSummary } from "@/lib/types";
+import type { AnswerMode, CatalogItem, Me, RunSummary } from "@/lib/types";
 
 /** A workspace admin has confirmed the company details. Needed once, before the first assessment. */
 export function detailsConfirmed(me: Me | undefined): boolean {
@@ -49,9 +49,13 @@ export function CatalogCard({ item }: { item: CatalogItem }) {
   const router = useRouter();
   const { data: me } = useMe();
   const [askToConfirm, setAskToConfirm] = useState(false);
-  const start = useAction(() => api<RunSummary>("/runs", { body: { assessment_version_id: item.version_id } }), {
+  // Two ways to answer, offered side by side so they can be compared: one written answer per question
+  // on a card, or a conversation with the AI guide and its follow-up questions.
+  const start = useAction((mode: AnswerMode) => api<RunSummary>("/runs", { body: { assessment_version_id: item.version_id, answer_mode: mode } }), {
     invalidate: [["runs"]], onSuccess: (run) => router.push(`/app/runs/${run.id}`),
   });
+  const begin = (mode: AnswerMode) => (detailsConfirmed(me) ? start.mutate(mode) : setAskToConfirm(true));
+  const pending = (mode: AnswerMode) => start.isPending && start.variables === mode;
   return (
     <div className="flex flex-col rounded-3xl bg-card p-6 transition hover:ring-2 hover:ring-brand/60">
       <div className="flex flex-wrap gap-1.5">
@@ -64,9 +68,12 @@ export function CatalogCard({ item }: { item: CatalogItem }) {
         <span className="inline-flex items-center gap-1"><MessageSquareText className="size-3.5" /> {item.question_count} questions</span>
       </div>
       <p className="mt-3 line-clamp-1 text-xs text-muted-foreground">{item.domains.join(" · ")}</p>
-      <div className="mt-auto pt-6">
-        <Button className="w-full" onClick={() => (detailsConfirmed(me) ? start.mutate(undefined) : setAskToConfirm(true))} disabled={start.isPending || !me}>
-          {start.isPending ? <Loader2 className="animate-spin" /> : null} Start assessment <ArrowRight />
+      <div className="mt-auto grid gap-2 pt-6 sm:grid-cols-2">
+        <Button onClick={() => begin("cards")} disabled={start.isPending || !me}>
+          {pending("cards") ? <Loader2 className="animate-spin" /> : <LayoutList />} Start with cards
+        </Button>
+        <Button variant="outline" onClick={() => begin("chat")} disabled={start.isPending || !me}>
+          {pending("chat") ? <Loader2 className="animate-spin" /> : <MessagesSquare />} Start with chat
         </Button>
       </div>
       {askToConfirm && <ConfirmFirst isAdmin={me?.user.platform_role === "tenant_admin"} onClose={() => setAskToConfirm(false)} />}
