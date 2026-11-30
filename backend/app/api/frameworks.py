@@ -267,8 +267,10 @@ async def delete_framework(framework_id: uuid.UUID, db: ControlDB, _: SuperAdmin
 
 @router.get("/clauses/search", response_model=list[ClauseSearchOut])
 async def search_clauses(db: ControlDB, _: SuperAdmin, q: str = "", framework_id: uuid.UUID | None = None,
-                         limit: int = Query(30, ge=1, le=100)) -> list[ClauseSearchOut]:
-    """Published, assessable clauses for the requirement mapping picker."""
+                         limit: int = Query(30, ge=1, le=1000)) -> list[ClauseSearchOut]:
+    """Published, assessable clauses for the requirement mapping picker.
+
+    Across all frameworks at most 100 are returned; for one framework the picker asks for all of them."""
     stmt = (
         select(FrameworkClause, Framework)
         .join(FrameworkVersion, FrameworkVersion.id == FrameworkClause.framework_version_id)
@@ -280,6 +282,6 @@ async def search_clauses(db: ControlDB, _: SuperAdmin, q: str = "", framework_id
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(FrameworkClause.ref.ilike(like), FrameworkClause.title.ilike(like)))
-    rows = (await db.execute(stmt.order_by(Framework.code, FrameworkClause.sort_order).limit(min(limit, 100)))).all()
+    rows = (await db.execute(stmt.order_by(Framework.code, FrameworkClause.sort_order).limit(limit if framework_id else min(limit, 100)))).all()
     return [ClauseSearchOut(id=c.id, framework_code=f.code, framework_name=f.name, ref=c.ref, title=c.title)
             for c, f in rows]

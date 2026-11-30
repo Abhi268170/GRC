@@ -17,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { CONTROL_MULTI_FIELDS, CONTROL_TEXT_FIELDS } from "@/lib/types";
 import type {
-  ClauseRef, ClauseSearchResult, ControlMultiField, ControlTextField, ControlVersion, Domain, MasterDataItem, OrganisationalRole,
+  ClauseRef, ClauseSearchResult, ControlMultiField, ControlTextField, ControlVersion, Domain, Framework, MasterDataItem, OrganisationalRole,
 } from "@/lib/types";
 
 type TemplateDraft = { title: string; description: string };
@@ -124,12 +124,24 @@ export function missingForPublish(d: ControlDraft): string[] {
   return missing;
 }
 
+const ALL_FRAMEWORKS = "all";
+
 function ClausePicker({ selected, onAdd }: { selected: ClauseRef[]; onAdd: (c: ClauseRef) => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [framework, setFramework] = useState(ALL_FRAMEWORKS);
+  // Only frameworks with a published version have clauses that can be mapped.
+  const frameworks = useQuery({
+    queryKey: ["frameworks"],
+    queryFn: () => api<Framework[]>("/frameworks"),
+    enabled: open,
+    select: (fs) => fs.filter((f) => f.versions.some((v) => v.status === "published")),
+  });
+  const one = framework !== ALL_FRAMEWORKS;
   const results = useQuery({
-    queryKey: ["clause-search", q],
-    queryFn: () => api<ClauseSearchResult[]>(`/frameworks/clauses/search?q=${encodeURIComponent(q)}&limit=40`),
+    queryKey: ["clause-search", framework, q],
+    queryFn: () => api<ClauseSearchResult[]>(
+      `/frameworks/clauses/search?q=${encodeURIComponent(q)}${one ? `&framework_id=${framework}&limit=1000` : "&limit=40"}`),
     enabled: open,
     placeholderData: (prev) => prev,
   });
@@ -142,10 +154,19 @@ function ClausePicker({ selected, onAdd }: { selected: ClauseRef[]; onAdd: (c: C
       <PopoverTrigger asChild>
         <Button variant="outline" size="xs"><Link2 /> Map clause</Button>
       </PopoverTrigger>
-      <PopoverContent className="w-96 p-0" align="start">
+      <PopoverContent className="w-[28rem] p-0" align="start">
+        <div className="border-b p-2">
+          <Select value={framework} onValueChange={setFramework}>
+            <SelectTrigger size="sm" className="w-full" aria-label="Framework"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FRAMEWORKS}>All frameworks</SelectItem>
+              {frameworks.data?.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
         <Command shouldFilter={false}>
           <CommandInput placeholder="Search by reference or title, e.g. A.5.15" value={q} onValueChange={setQ} />
-          <CommandList>
+          <CommandList className="max-h-80">
             <CommandEmpty>{results.isFetching ? "Searching…" : "No matching clauses"}</CommandEmpty>
             {[...groups.entries()].map(([fw, items]) => (
               <CommandGroup key={fw} heading={fw}>
@@ -157,6 +178,9 @@ function ClausePicker({ selected, onAdd }: { selected: ClauseRef[]; onAdd: (c: C
                 ))}
               </CommandGroup>
             ))}
+            {!one && (results.data?.length ?? 0) >= 40 && (
+              <p className="px-3 py-2 text-xs text-muted-foreground">Showing the first 40. Choose a framework to see all its clauses.</p>
+            )}
           </CommandList>
         </Command>
       </PopoverContent>

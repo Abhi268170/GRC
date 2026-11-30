@@ -13,10 +13,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
-import type { ControlSummary, Domain } from "@/lib/types";
+import type { ControlSummary, Domain, Framework } from "@/lib/types";
 
 type DomainDialog = { mode: "create" } | { mode: "edit"; domain: Domain } | null;
 
@@ -74,6 +75,8 @@ export default function LibraryPage() {
   const controls = useQuery({ queryKey: ["controls"], queryFn: () => api<ControlSummary[]>("/library/controls") });
   const [selected, setSelected] = useState<string | "all">("all");
   const [query, setQuery] = useState("");
+  const frameworks = useQuery({ queryKey: ["frameworks"], queryFn: () => api<Framework[]>("/frameworks") });
+  const [framework, setFramework] = useState<string>("all"); // a framework code, or "all"
   const [dialog, setDialog] = useState<DomainDialog>(null);
 
   const publishDomain = useAction((id: string) => api(`/library/domains/${id}/publish`, { method: "POST" }), {
@@ -91,6 +94,7 @@ export default function LibraryPage() {
 
   const visible = (controls.data ?? []).filter(
     (c) => (selected === "all" || c.domain_id === selected) &&
+      (framework === "all" || c.frameworks.includes(framework)) &&
       (!query || `${c.code} ${c.title}`.toLowerCase().includes(query.toLowerCase())),
   );
 
@@ -165,12 +169,23 @@ export default function LibraryPage() {
         </aside>
 
         <section className="min-w-0 space-y-4">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input placeholder="Search controls by code or title" className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="relative min-w-0 flex-1">
+              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input placeholder="Search controls by code or title" className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <Select value={framework} onValueChange={setFramework}>
+              <SelectTrigger className="w-full sm:w-64" aria-label="Framework"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All frameworks</SelectItem>
+                {frameworks.data?.map((f) => <SelectItem key={f.id} value={f.code}>{f.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
           </div>
           {controls.isLoading ? (
             <ListSkeleton />
+          ) : visible.length === 0 && (query || framework !== "all") ? (
+            <EmptyState icon={Search} title="No matching controls" text="No control in this view matches the search and framework chosen." />
           ) : visible.length === 0 ? (
             <EmptyState icon={Layers} title="No controls here yet" text="Create a control to start building this domain."
               action={<Button asChild size="sm"><Link href="/admin/library/controls/new"><Plus /> New control</Link></Button>} />
